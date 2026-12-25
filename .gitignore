@@ -216,3 +216,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# SIA local database
+*.db
+*.db-journal
+sia.db
+.env
