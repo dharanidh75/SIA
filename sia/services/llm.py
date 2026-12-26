@@ -17,9 +17,9 @@ from typing import Optional, Sequence
 
 import httpx
 
-from sia.models.entities import Concept, MasteryState
+from sia.models.entities import Concept, MasteryState, PracticeItem
 from sia.models.value_objects import MasteryBand
-from sia.services.ports import Lesson, MilestoneDraft
+from sia.services.ports import Demo, DemoPort, Lesson, MilestoneDraft
 
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 
@@ -201,3 +201,153 @@ def build_roadmap_planner(backend: str, *, api_key: str = "", model: str = "") -
     if backend == "groq" and api_key:
         return GroqRoadmapPlanner(api_key, model or "llama-3.3-70b-versatile")
     return ScriptedRoadmapPlanner()
+
+
+# -- demos -----------------------------------------------------------------
+
+_DEMO_PAGE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{title}</title>
+<style>
+  :root {{ color-scheme: dark; }}
+  body {{ margin: 0; background: #0A0A0A; color: #e8e8e8;
+         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }}
+  main {{ max-width: 640px; margin: 0 auto; padding: 28px 22px 36px; }}
+  .kicker {{ font-size: 11px; letter-spacing: 2px; text-transform: uppercase;
+             color: #9e0000; margin: 0 0 8px; }}
+  h1 {{ font-size: 26px; margin: 0 0 10px; font-weight: 600; }}
+  .lede {{ color: #b8b8b8; line-height: 1.6; margin: 0 0 22px; }}
+  .card {{ border: 1px solid #262626; border-radius: 14px; padding: 18px;
+           background: #121212; }}
+  .label {{ font-size: 11px; letter-spacing: 2px; text-transform: uppercase;
+            color: #7a7a7a; margin: 0 0 10px; }}
+  .q {{ font-size: 15px; line-height: 1.6; margin: 0 0 16px; }}
+  button {{ background: #9e0000; color: #fff; border: 0; border-radius: 20px;
+            padding: 9px 18px; font-size: 13px; cursor: pointer; }}
+  button:hover {{ background: #bb1111; }}
+  .a {{ margin: 16px 0 0; padding: 12px 14px; border-left: 2px solid #9e0000;
+        background: #171717; border-radius: 0 10px 10px 0; line-height: 1.6; }}
+  .foot {{ color: #6a6a6a; font-size: 12px; line-height: 1.6; margin: 22px 0 0; }}
+</style>
+</head>
+<body>
+<main>
+  <p class="kicker">SIA demo</p>
+  <h1>{title}</h1>
+  <p class="lede">{description}</p>
+  <section class="card">
+    <p class="label">Try it</p>
+    <p class="q">{question}</p>
+    <button id="reveal" type="button">Show the answer</button>
+    <p class="a" id="answer" hidden>{answer}</p>
+  </section>
+  <p class="foot">Rendered from the concept record by the scripted demo renderer, so it works with no API key. Set GROQ_API_KEY for a written demo.</p>
+</main>
+<script>
+  document.getElementById('reveal').addEventListener('click', function () {{
+    var answer = document.getElementById('answer');
+    answer.hidden = !answer.hidden;
+    this.textContent = answer.hidden ? 'Show the answer' : 'Hide the answer';
+  }});
+</script>
+</body>
+</html>
+"""
+
+
+class ScriptedDemoRenderer:
+    """Builds a working demo page out of the concept record. No network, no key."""
+
+    backend = "scripted"
+
+    def render(self, *, concept: Concept, item: Optional[PracticeItem] = None) -> Demo:
+        import html as html_module
+
+        question = (
+            item.prompt
+            if item is not None
+            else f"In one sentence, what is {concept.name}?"
+        )
+        answer = item.answer if item is not None else concept.description
+        code = _DEMO_PAGE.format(
+            title=html_module.escape(concept.name),
+            description=html_module.escape(concept.description),
+            question=html_module.escape(question),
+            answer=html_module.escape(answer),
+        )
+        return Demo(
+            title=concept.name,
+            description=f"A one-card demo of {concept.name}, built from the concept record.",
+            component_type="html",
+            code=code,
+            source=self.backend,
+        )
+
+
+class GroqDemoRenderer:
+    """Asks the model for a single self-contained HTML page demonstrating a concept."""
+
+    backend = "groq"
+
+    def __init__(self, api_key: str, model: str, *, timeout: float = 25.0) -> None:
+        if not api_key:
+            raise ValueError("GroqDemoRenderer needs an API key")
+        self.api_key = api_key
+        self.model = model
+        self.timeout = timeout
+
+    def render(self, *, concept: Concept, item: Optional[PracticeItem] = None) -> Demo:
+        prompt = (
+            "Write one self-contained HTML document that demonstrates the concept "
+            "below to a beginner. It must run offline: inline CSS and JavaScript, "
+            "no external scripts, fonts or images. Keep it under 80 lines and make "
+            "it interactive in a small way. Reply with the HTML document only.\n\n"
+            f"Concept: {concept.name}\nDescription: {concept.description}\n"
+            + (f"Question it should help answer: {item.prompt}\n" if item else "")
+        )
+        try:
+            with httpx.Client(timeout=self.timeout) as client:
+                response = client.post(
+                    GROQ_URL,
+                    headers={"Authorization": f"Bearer {self.api_key}"},
+                    json={
+                        "model": self.model,
+                        "messages": [{"role": "user", "content": prompt}],
+                        "temperature": 0.3,
+                    },
+                )
+                response.raise_for_status()
+                text = response.json()["choices"][0]["message"]["content"].strip()
+            code = _strip_code_fence(text)
+            if "<html" not in code.lower():
+                raise ValueError("the model did not return a document")
+        except Exception:  # network, quota, unusable answer: degrade, do not lie
+            return ScriptedDemoRenderer().render(concept=concept, item=item)
+        return Demo(
+            title=concept.name,
+            description=f"A written demo of {concept.name}.",
+            component_type="html",
+            code=code,
+            source=self.backend,
+        )
+
+
+def _strip_code_fence(text: str) -> str:
+    stripped = text.strip()
+    if not stripped.startswith("```"):
+        return stripped
+    lines = stripped.splitlines()
+    body = lines[1:]
+    if body and body[-1].strip().startswith("```"):
+        body = body[:-1]
+    return "\n".join(body).strip()
+
+
+def build_demo_renderer(
+    backend: str, *, api_key: str = "", model: str = ""
+) -> DemoPort:
+    if backend == "groq" and api_key:
+        return GroqDemoRenderer(api_key, model or "llama-3.3-70b-versatile")
+    return ScriptedDemoRenderer()

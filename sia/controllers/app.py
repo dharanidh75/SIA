@@ -8,27 +8,43 @@ mounts the controllers.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session, sessionmaker
 
 from sia import __version__
 from sia.config import Settings
+from sia.controllers.deps import Services
 from sia.controllers.learner_controller import router as learner_router
 from sia.controllers.practice_controller import router as practice_router
 from sia.controllers.progress_controller import router as progress_router
 from sia.controllers.roadmap_controller import router as roadmap_router
 from sia.controllers.tutor_controller import router as tutor_router
+from sia.controllers.ui_controller import router as ui_router
 from sia.db.migrate import apply_migrations
 from sia.db.seed import seed
 from sia.db.session import build_engine, build_session_factory, ensure_parent_dir
 from sia.services.application import LearningService, RoadmapService
-from sia.services.llm import build_roadmap_planner, build_tutor
+from sia.services.companion import CompanionService
+from sia.services.llm import build_demo_renderer, build_roadmap_planner, build_tutor
 from sia.services.mastery import EwmaMasteryModel
+from sia.services.news import build_news
 from sia.services.planner import AdaptivePlanner
 from sia.services.scheduling import MasteryIntervalScheduler
-from sia.controllers.deps import Services
+
+UI_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:4173",
+    "http://127.0.0.1:4173",
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
+]
 
 
 def build_services(settings: Settings) -> Services:
@@ -44,21 +60,40 @@ def build_services(settings: Settings) -> Services:
     roadmap_planner = build_roadmap_planner(
         settings.tutor_backend, api_key=settings.groq_api_key, model=settings.groq_model
     )
+    demo = build_demo_renderer(
+        settings.tutor_backend, api_key=settings.groq_api_key, model=settings.groq_model
+    )
+    news = build_news(settings.news_backend, timeout=settings.news_timeout)
+    learning = LearningService(
+        mastery_model=mastery_model,
+        scheduler=scheduler,
+        planner=planner,
+        mastery_threshold=settings.mastery_threshold,
+        prerequisite_threshold=settings.prerequisite_threshold,
+    )
+    roadmaps = RoadmapService(roadmap_planner)
     return Services(
         mastery_model=mastery_model,
         scheduler=scheduler,
         planner=planner,
         tutor=tutor,
         roadmap_planner=roadmap_planner,
-        learning=LearningService(
-            mastery_model=mastery_model,
-            scheduler=scheduler,
-            planner=planner,
+        learning=learning,
+        roadmaps=roadmaps,
+        companion=CompanionService(
+            learning=learning,
+            roadmaps=roadmaps,
+            tutor=tutor,
+            demo=demo,
+            news=news,
             mastery_threshold=settings.mastery_threshold,
-            prerequisite_threshold=settings.prerequisite_threshold,
         ),
-        roadmaps=RoadmapService(roadmap_planner),
     )
+
+
+def default_ui_dir() -> Path:
+    """``frontend/dist`` next to the package, when the React app has been built."""
+    return Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 
 def create_app(
@@ -66,6 +101,7 @@ def create_app(
     session_factory: Optional[sessionmaker[Session]] = None,
     *,
     seed_curriculum: bool = True,
+    serve_ui: bool = True,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
 
@@ -83,12 +119,25 @@ def create_app(
         version=__version__,
         description=(
             "Self-improving learning loop: attempts update mastery, mastery drives "
-            "the review schedule, the schedule decides what is served next."
+            "the review schedule, the schedule decides what is served next. The "
+            "React app in frontend/ talks to the /session, /chat, /roadmap, "
+            "/attempt, /news and /demo endpoints."
         ),
     )
     app.state.settings = settings
     app.state.session_factory = session_factory
     app.state.services = build_services(settings)
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=UI_ORIGINS,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @app.exception_handler(LookupError)
+    def _not_found(_request: Request, exc: LookupError) -> JSONResponse:
+        return JSONResponse(status_code=404, content={"detail": str(exc)})
 
     for router in (
         learner_router,
@@ -96,7 +145,13 @@ def create_app(
         practice_router,
         progress_router,
         tutor_router,
+        ui_router,
     ):
         app.include_router(router)
+
+    if serve_ui:
+        ui_dir = Path(settings.ui_dir) if settings.ui_dir else default_ui_dir()
+        if (ui_dir / "index.html").is_file():
+            app.mount("/", StaticFiles(directory=str(ui_dir), html=True), name="ui")
 
     return app

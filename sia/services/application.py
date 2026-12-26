@@ -22,7 +22,7 @@ from sia.models.entities import (
     Roadmap,
 )
 from sia.models.repositories import Repositories
-from sia.models.value_objects import Outcome, Phase, RoadmapStatus, new_id
+from sia.models.value_objects import GoalStatus, Outcome, Phase, RoadmapStatus, new_id
 from sia.services.mastery import MasteryModel
 from sia.services.planner import AdaptivePlanner, PracticeDecision
 from sia.services.ports import RoadmapPlannerPort
@@ -177,3 +177,22 @@ class RoadmapService:
 
         repos.roadmaps.add(roadmap)
         return roadmap
+
+    def confirm(self, repos: Repositories, *, roadmap: Roadmap) -> Roadmap:
+        """Promote a draft roadmap to active and activate its goal.
+
+        Only one roadmap per learner is active: confirming a newer version
+        retires the older goal, so a learner is never working through two plans
+        at once. Both the HTTP endpoint and the chat flow go through here.
+        """
+        goal = repos.goals.get(roadmap.goal_id)
+        if goal is None:
+            raise LookupError(f"roadmap {roadmap.id} has no goal")
+
+        for other in repos.goals.list_for_learner(goal.learner_id):
+            if other.id != goal.id and other.status == GoalStatus.ACTIVE.value:
+                repos.goals.set_status(other.id, GoalStatus.DRAFT.value)
+
+        repos.roadmaps.set_status(roadmap.id, RoadmapStatus.ACTIVE.value)
+        repos.goals.set_status(goal.id, GoalStatus.ACTIVE.value)
+        return repos.roadmaps.get(roadmap.id) or roadmap

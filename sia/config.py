@@ -23,6 +23,12 @@ class Settings:
     groq_model: str = "llama-3.3-70b-versatile"
     prerequisite_threshold: float = DEFAULT_PREREQUISITE_THRESHOLD
     mastery_threshold: float = DEFAULT_MASTERY_THRESHOLD
+    # The news tab is the only part of the app that needs the network. A
+    # Settings built in code (tests, the demo script) is offline by default;
+    # from_env turns it on, because that is the deployment path.
+    news_backend: str = "none"            # "hacker-news" | "none"
+    news_timeout: float = 5.0
+    ui_dir: str = ""                      # built React app to serve, if present
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -41,6 +47,9 @@ class Settings:
             mastery_threshold=float(
                 os.getenv("SIA_MASTERY_THRESHOLD", DEFAULT_MASTERY_THRESHOLD)
             ),
+            news_backend=os.getenv("SIA_NEWS_BACKEND", "hacker-news").strip() or "none",
+            news_timeout=float(os.getenv("SIA_NEWS_TIMEOUT", "5.0")),
+            ui_dir=os.getenv("SIA_UI_DIR", "").strip(),
         )
 
 

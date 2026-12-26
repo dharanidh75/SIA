@@ -10,6 +10,7 @@ from fastapi import HTTPException, Request
 from sia.models.entities import Roadmap
 from sia.models.repositories import Repositories
 from sia.services.application import LearningService, RoadmapService
+from sia.services.companion import CompanionService
 from sia.services.mastery import MasteryModel
 from sia.services.planner import AdaptivePlanner
 from sia.services.ports import RoadmapPlannerPort, TutorPort
@@ -25,6 +26,7 @@ class Services:
     roadmap_planner: RoadmapPlannerPort
     learning: LearningService
     roadmaps: RoadmapService
+    companion: CompanionService
 
 
 def get_repos(request: Request) -> Iterator[Repositories]:

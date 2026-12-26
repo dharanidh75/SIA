@@ -22,11 +22,13 @@ class Intent(str, Enum):
     PRACTICE = "practice"
     EXPLAIN = "explain"
     PROGRESS = "progress"
+    DEMO = "demo"
 
 
 _PRACTICE_WORDS = ("next", "practise", "practice", "quiz", "question", "test me", "review")
 _EXPLAIN_WORDS = ("explain", "what is", "what's", "how does", "teach", "why", "meaning")
 _PROGRESS_WORDS = ("progress", "how am i", "score", "weak", "strong", "report")
+_DEMO_WORDS = ("demo", "show me", "example", "visuali", "walk me through")
 
 
 class TurnRouter:
@@ -40,6 +42,8 @@ class TurnRouter:
             return Intent.PRACTICE
         if any(word in text for word in _PROGRESS_WORDS):
             return Intent.PROGRESS
+        if any(word in text for word in _DEMO_WORDS):
+            return Intent.DEMO
         if any(word in text for word in _EXPLAIN_WORDS) or text.endswith("?"):
             return Intent.EXPLAIN
         return Intent.PRACTICE

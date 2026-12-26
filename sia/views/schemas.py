@@ -36,3 +36,36 @@ class TurnRequest(BaseModel):
 
 class ExplainRequest(BaseModel):
     concept_slug: str = Field(min_length=1)
+
+
+# -- the browser app's contracts -------------------------------------------
+# These mirror the shapes v1's React app already sends. They are here for the
+# same reason as the rest: validation at the edge, so nothing downstream has to
+# defend itself against a malformed body.
+
+
+class SessionInitRequest(BaseModel):
+    user_name: str = Field(default="Learner", min_length=1, max_length=120)
+    session_id: str | None = Field(default=None, max_length=64)
+
+
+class ChatStreamRequest(BaseModel):
+    user_input: str = Field(min_length=1, max_length=2000)
+    session_id: str = Field(min_length=1, max_length=64)
+
+
+class UiAttemptRequest(BaseModel):
+    session_id: str = Field(min_length=1, max_length=64)
+    practice_item_id: str = Field(min_length=1, max_length=64)
+    outcome: str = Field(pattern="^(correct|partial|incorrect)$")
+    response: str = Field(default="", max_length=4000)
+    latency_ms: int = Field(default=0, ge=0, le=86_400_000)
+
+
+class UiDemoRequest(BaseModel):
+    session_id: str = Field(min_length=1, max_length=64)
+    concept: str | None = Field(default=None, max_length=200)
+
+
+class SessionActionRequest(BaseModel):
+    session_id: str = Field(min_length=1, max_length=64)

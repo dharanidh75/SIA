@@ -64,14 +64,13 @@ The self-improvement is therefore narrow and real: **the sequence of what gets s
 - Repositories: the only layer that talks SQL.
 - REST API with MVC separation (models / views / controllers); request and response contracts kept separate from entities.
 - Tests covering the model, the scheduler, the planner, the schema rules, the repositories and the API end to end.
-- A seed curriculum (8 concepts, 20 practice items) so the loop runs without an LLM.
+- A seed curriculum (9 concepts, 26 practice items) so the loop runs without an LLM.
 
 **Out of scope, stated so nobody assumes it**
 
 - Authentication and multi-tenant accounts. A learner id is a bearer identity; there is no auth layer.
 - Automatic grading of free-text answers. Attempts carry an outcome (`correct` / `partial` / `incorrect`) supplied by the caller; LLM grading of prose is not implemented.
-- The v1 React frontend. It is kept in the repo untouched and is not wired to the v2 endpoints.
-- Streaming tutor responses. v2 returns whole lessons.
+- Token-by-token model streaming. The browser app gets a word-by-word stream over SSE, but the reply is computed whole before it is sent.
 - Anything that needs a live LLM key to demonstrate.
 
 ## 6. How success is measured
