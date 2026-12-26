@@ -19,8 +19,12 @@ DEFAULT_MASTERY_THRESHOLD = 0.80
 class Settings:
     database_url: str = "sqlite:///./sia.db"
     tutor_backend: str = "scripted"      # "scripted" | "groq"
+    grader_backend: str = "scripted"     # "scripted" | "groq" (reports as "model")
     groq_api_key: str = ""
-    groq_model: str = "llama-3.3-70b-versatile"
+    # Groq retires models; this is the default, not a promise. The adapter
+    # falls back to the scripted tutor when the model is gone, and the lesson's
+    # `source` field says which one answered. GROQ_MODEL overrides it.
+    groq_model: str = "openai/gpt-oss-120b"
     prerequisite_threshold: float = DEFAULT_PREREQUISITE_THRESHOLD
     mastery_threshold: float = DEFAULT_MASTERY_THRESHOLD
     # The news tab is the only part of the app that needs the network. A
@@ -36,11 +40,15 @@ class Settings:
         # An explicit override wins; otherwise the backend follows the key's
         # presence, so the app never claims to be LLM-backed when it is not.
         backend = os.getenv("SIA_TUTOR_BACKEND", "").strip() or ("groq" if key else "scripted")
+        grader = os.getenv("SIA_GRADER_BACKEND", "").strip() or (
+            "groq" if key else "scripted"
+        )
         return cls(
             database_url=os.getenv("DATABASE_URL", "sqlite:///./sia.db"),
             tutor_backend=backend,
+            grader_backend=grader,
             groq_api_key=key,
-            groq_model=os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
+            groq_model=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
             prerequisite_threshold=float(
                 os.getenv("SIA_PREREQUISITE_THRESHOLD", DEFAULT_PREREQUISITE_THRESHOLD)
             ),

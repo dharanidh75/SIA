@@ -50,9 +50,18 @@ A closed loop, with the policy written down and testable:
 3. **Attempts update a per-concept `MasteryState`** through a stated model: an evidence-weighted moving average whose learning rate decays as `1/(n+2)`, weighted by item difficulty, bounded to `[0, 1]`. Early answers move the estimate a lot, later ones refine it, and a hard item answered correctly moves it more than an easy one.
 4. **Mastery drives a review schedule.** The interval grows as `base_days * 2^(4 * mastery)` and collapses to one day on a wrong answer. Failure is the strongest scheduling signal, which is the opposite of how a completion counter behaves.
 5. **A planner chooses the next item** in a fixed priority order: due reviews first (lowest mastery first), then the weakest concept whose prerequisites are all met (concepts already begun first, so a learner finishes a topic before opening the next), then the weakest concept overall. Every decision carries a `reason` (`due_review` / `frontier` / `maintenance`) and the mastery number behind it, so the learner can see why that card was served.
-6. **The LLM is a narrator behind a port.** Explaining a concept and drafting a roadmap are `TutorPort` / `RoadmapPlannerPort` implementations. The adaptive policy is plain deterministic Python, so it is unit-tested and runs with no API key. With `GROQ_API_KEY` set the Groq adapters are used; without it scripted adapters answer, and `/health` says which one is live.
+6. **The LLM is a narrator behind a port.** Explaining a concept, writing the check question and grading an answer are `TutorPort` / `GraderPort` implementations, and drafting a roadmap is a `RoadmapPlannerPort`. The adaptive policies are plain deterministic Python, so they are unit-tested and run with no API key. With `GROQ_API_KEY` set the Groq adapters are used; without it scripted adapters answer, and `/health` says which one is live.
 
-The self-improvement is therefore narrow and real: **the sequence of what gets served changes as a function of recorded evidence**, and that function is small enough to read, test and argue with.
+7. **How it teaches is learned too.** Every explanation records the approach it
+   used (definition, worked example, analogy, code, counter-example, question
+   chain) and how deep it went. The answer to the question written for that
+   explanation scores the choice, so the next pass picks the approach with the
+   best record on this learner and drops one that keeps failing. Mastery decides
+   what to teach; this decides how.
+
+The self-improvement is therefore narrow and real: **the sequence of what gets
+served, and the shape it is taught in, change as a function of recorded
+evidence**, and both functions are small enough to read, test and argue with.
 
 ## 5. Scope of this build
 
@@ -64,14 +73,18 @@ The self-improvement is therefore narrow and real: **the sequence of what gets s
 - Repositories: the only layer that talks SQL.
 - REST API with MVC separation (models / views / controllers); request and response contracts kept separate from entities.
 - Tests covering the model, the scheduler, the planner, the schema rules, the repositories and the API end to end.
-- A seed curriculum (9 concepts, 26 practice items) so the loop runs without an LLM.
+- A seed curriculum (9 concepts and their prerequisite graph) so the loop runs
+  without an LLM. There is no question bank: the tutor writes every question.
 
 **Out of scope, stated so nobody assumes it**
 
 - Authentication and multi-tenant accounts. A learner id is a bearer identity; there is no auth layer.
-- Automatic grading of free-text answers. Attempts carry an outcome (`correct` / `partial` / `incorrect`) supplied by the caller; LLM grading of prose is not implemented.
-- Token-by-token model streaming. The browser app gets a word-by-word stream over SSE, but the reply is computed whole before it is sent.
-- Anything that needs a live LLM key to demonstrate.
+- Grading of free text by a model sits behind a port with a deterministic
+  fallback that matches words, not meaning. The fallback is honest about being
+  lexical.
+- Anything that needs a live LLM key to demonstrate. With a key the tutor, the
+  grader and the roadmap planner call the model; without one the same loop runs
+  on the scripted adapters and the tests pass offline.
 
 ## 6. How success is measured
 

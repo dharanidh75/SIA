@@ -43,11 +43,20 @@ class Concept:
 
 @dataclass(frozen=True)
 class PracticeItem:
+    """One check question.
+
+    There is no question bank: every item is written by the tutor for one
+    learner at one moment, from the concept record and that learner's state.
+    ``explanation_id`` points at the explanation it was written for, which is
+    how an answer gets traced back to the approach that taught it.
+    """
+
     id: str
     concept_id: str
     prompt: str
     answer: str
     difficulty: int
+    explanation_id: Optional[str] = None
 
     def __post_init__(self) -> None:
         if not 1 <= self.difficulty <= 5:
@@ -108,6 +117,48 @@ class Attempt:
     response_text: str
     latency_ms: int
     attempted_at: datetime
+    # How the answer was judged. ``grade`` is the number the judgement produced,
+    # ``graded_by`` says who produced it, and ``feedback`` is what the learner
+    # was told. A self-reported answer carries the score of the outcome it named.
+    grade: Optional[float] = None
+    graded_by: str = "self"
+    feedback: str = ""
+
+
+@dataclass(frozen=True)
+class TeachingApproach:
+    """One way of teaching, from the taxonomy the policy chooses over."""
+
+    id: str
+    code: str
+    name: str
+    description: str = ""
+
+
+@dataclass
+class Explanation:
+    """A record of how one concept was taught to one learner.
+
+    This is the row the teaching policy learns from: the approach, the depth it
+    went to, why that choice was made, and the text that was actually shown.
+    The check question written for it points back here, so a later attempt
+    scores this choice rather than only the concept.
+    """
+
+    id: str
+    learner_id: str
+    concept_id: str
+    approach_code: str
+    depth: int
+    rationale: str
+    body: str
+    created_at: datetime
+
+    def __post_init__(self) -> None:
+        if not 1 <= self.depth <= 5:
+            raise ValueError("depth must be between 1 and 5")
+        if not self.approach_code:
+            raise ValueError("an explanation must record the approach it used")
 
 
 @dataclass

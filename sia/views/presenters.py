@@ -77,12 +77,15 @@ class ConceptRef(BaseModel):
 
 class DecisionOut(BaseModel):
     concept: ConceptRef
-    item: ItemOut
+    item: Optional[ItemOut]
     reason: str
     mastery: float
     evidence_count: int
     due_at: Optional[datetime]
     explanation: str
+    approach: str = ""
+    approach_name: str = ""
+    depth: int = 0
 
 
 class AttemptOut(BaseModel):
@@ -96,6 +99,11 @@ class AttemptOut(BaseModel):
     interval_days: float
     due_at: datetime
     next: Optional[DecisionOut]
+    grade: Optional[float] = None
+    graded_by: str = "self"
+    feedback: str = ""
+    approach: str = ""
+    approach_name: str = ""
 
 
 class ProgressOut(BaseModel):
@@ -112,6 +120,9 @@ class LessonOut(BaseModel):
     title: str
     body: str
     source: str
+    approach: str = ""
+    approach_name: str = ""
+    depth: int = 0
 
 
 class SessionOut(BaseModel):
@@ -132,10 +143,34 @@ class HealthOut(BaseModel):
     status: str
     version: str
     tutor: str
+    grader: str
     roadmap_planner: str
     database: str
     concepts: int
     practice_items: int
+    approaches: int
+    explanations: int
+
+
+class ApproachOut(BaseModel):
+    code: str
+    name: str
+    attempts: int
+    mean_score: float
+    smoothed: float
+
+
+class TeachingChoiceOut(BaseModel):
+    approach: str
+    approach_name: str
+    depth: int
+    rationale: str
+
+
+class TeachingPolicyOut(BaseModel):
+    scope: str
+    chosen: TeachingChoiceOut
+    approaches: list[ApproachOut]
 
 
 # -- builders --------------------------------------------------------------
@@ -144,6 +179,7 @@ _REASON_TEXT = {
     "due_review": "a review that is due, lowest mastery first",
     "frontier": "the weakest concept whose prerequisites are met",
     "maintenance": "the weakest concept overall, because nothing is due",
+    "lesson": "the concept you are on",
 }
 
 
@@ -206,22 +242,33 @@ def _milestone_view(
     )
 
 
-def decision_view(decision: Optional[PracticeDecision]) -> Optional[DecisionOut]:
+def decision_view(
+    decision: Optional[PracticeDecision], *, approach: str = "", depth: int = 0
+) -> Optional[DecisionOut]:
     if decision is None:
         return None
+    from sia.services.teaching import approach_name
+
     return DecisionOut(
         concept=ConceptRef(
             id=decision.concept.id, slug=decision.concept.slug, name=decision.concept.name
         ),
-        item=ItemOut(
-            id=decision.item.id,
-            prompt=decision.item.prompt,
-            difficulty=decision.item.difficulty,
+        item=(
+            ItemOut(
+                id=decision.item.id,
+                prompt=decision.item.prompt,
+                difficulty=decision.item.difficulty,
+            )
+            if decision.item is not None
+            else None
         ),
         reason=decision.reason,
         mastery=decision.mastery,
         evidence_count=decision.evidence_count,
         due_at=decision.due_at,
+        approach=approach,
+        approach_name=approach_name(approach) if approach else "",
+        depth=depth,
         explanation=(
             f"{decision.concept.name} was chosen because it is "
             f"{_REASON_TEXT.get(decision.reason, decision.reason)} "
@@ -256,11 +303,24 @@ def progress_view(
 
 
 def lesson_view(lesson: Lesson) -> LessonOut:
+    from sia.services.teaching import approach_name
+
     return LessonOut(
         concept_slug=lesson.concept_slug,
         title=lesson.title,
         body=lesson.body,
         source=lesson.source,
+        approach=lesson.approach,
+        approach_name=approach_name(lesson.approach) if lesson.approach else "",
+        depth=lesson.depth,
+    )
+
+
+def teaching_view(payload: dict) -> TeachingPolicyOut:
+    return TeachingPolicyOut(
+        scope=payload.get("scope", "none"),
+        chosen=TeachingChoiceOut(**payload["chosen"]),
+        approaches=[ApproachOut(**row) for row in payload.get("approaches", [])],
     )
 
 
@@ -268,17 +328,23 @@ def health_view(
     *,
     version: str,
     tutor: str,
+    grader: str,
     roadmap_planner: str,
     database: str,
     concepts: int,
     practice_items: int,
+    approaches: int,
+    explanations: int,
 ) -> HealthOut:
     return HealthOut(
         status="ok",
         version=version,
         tutor=tutor,
+        grader=grader,
         roadmap_planner=roadmap_planner,
         database=database,
         concepts=concepts,
         practice_items=practice_items,
+        approaches=approaches,
+        explanations=explanations,
     )

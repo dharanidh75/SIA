@@ -44,6 +44,8 @@ function App() {
   // The practice item the answer buttons are about
   const [practiceItem, setPracticeItem] = useState(null);
   const [answering, setAnswering] = useState(false);
+  // The written answer SIA grades, as opposed to the three override buttons
+  const [answerText, setAnswerText] = useState("");
 
   const textareaRef = useRef(null);
   const bottomRef   = useRef(null);
@@ -272,6 +274,35 @@ function App() {
     setAnswering(false);
   };
 
+  // ── Answer in your own words: the model grades it ──────────────────────────
+  const sendWrittenAnswer = async () => {
+    if (!sessionId || !practiceItem || answering || !answerText.trim()) return;
+    const answered = practiceItem;
+    const text = answerText.trim();
+    setAnswering(true);
+    setAnswerText("");
+    setMessages(prev => [...prev, { role: "user", content: text }]);
+    try {
+      const res  = await fetch(`${API}/attempt`, {
+        method : "POST",
+        headers: { "Content-Type": "application/json" },
+        body   : JSON.stringify({
+          session_id       : sessionId,
+          practice_item_id : answered.id,
+          response         : text,
+        }),
+      });
+      const data = await res.json();
+      setMessages(prev => [...prev, { role: "ai", content: data.message }]);
+      setPracticeItem(data.practice_item || null);
+      fetchRoadmap(sessionId);
+    } catch (e) {
+      console.error("Grading failed:", e);
+      setMessages(prev => [...prev, { role: "ai", content: "Could not grade that answer. Is the backend up?" }]);
+    }
+    setAnswering(false);
+  };
+
   const handleAdvance = async () => {
     if (!sessionId) return;
     try {
@@ -429,6 +460,35 @@ function App() {
                     Next Milestone →
                   </button>
                 )}
+
+                {roadmap?.teaching && (
+                  <div className='teaching_box'>
+                    <p className='teaching_title'>HOW SIA IS TEACHING YOU</p>
+                    <p className='teaching_now'>
+                      {roadmap.teaching.chosen.approach_name} · depth{" "}
+                      {roadmap.teaching.chosen.depth}/5
+                    </p>
+                    <p className='teaching_why'>{roadmap.teaching.chosen.rationale}</p>
+                    <div className='teaching_list'>
+                      {roadmap.teaching.approaches.map((a) => {
+                        const chosen = a.code === roadmap.teaching.chosen.approach;
+                        return (
+                          <div key={a.code}
+                               className={`teaching_row${chosen ? ' teaching_row--chosen' : ''}`}>
+                            <span className='teaching_name'>{a.name}</span>
+                            <span className='teaching_bar'>
+                              <span className='teaching_bar_fill'
+                                    style={{ width: `${Math.round(a.smoothed * 100)}%` }} />
+                            </span>
+                            <span className='teaching_score'>
+                              {a.attempts ? `${Math.round(a.mean_score * 100)}%` : "—"}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -469,11 +529,36 @@ function App() {
               <div className='answer_bar'>
                 <p className='answer_prompt'>
                   <span className='answer_concept'>{practiceItem.concept}</span>
+                  {practiceItem.approach_name && (
+                    <span className='answer_approach'>
+                      {practiceItem.approach_name} · depth {practiceItem.depth}/5
+                    </span>
+                  )}
                   <span className='answer_difficulty'>difficulty {practiceItem.difficulty}/5</span>
                 </p>
                 <p className='answer_question'>{practiceItem.prompt}</p>
+                <textarea
+                  className='answer_input'
+                  rows={2}
+                  placeholder="Answer in your own words — SIA grades it."
+                  value={answerText}
+                  disabled={answering}
+                  onChange={(e) => setAnswerText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      sendWrittenAnswer();
+                    }
+                  }}
+                />
                 <div className='answer_btns'>
-                  <button className='answer_btn answer_btn--got' disabled={answering}
+                  <button className='answer_btn answer_btn--check'
+                          disabled={answering || !answerText.trim()}
+                          onClick={sendWrittenAnswer}>
+                    Check answer
+                  </button>
+                  <span className='answer_or'>or judge it yourself</span>
+                  <button className='answer_btn' disabled={answering}
                           onClick={() => sendAnswer('correct')}>Got it</button>
                   <button className='answer_btn' disabled={answering}
                           onClick={() => sendAnswer('partial')}>Partly</button>

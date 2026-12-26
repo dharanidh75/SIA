@@ -10,12 +10,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, Optional, Sequence
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from sia.models.entities import (
     Attempt,
     Concept,
+    Explanation,
     Goal,
     Learner,
     MasteryState,
@@ -24,6 +25,7 @@ from sia.models.entities import (
     ReviewCard,
     Roadmap,
     StudySession,
+    TeachingApproach,
     Turn,
 )
 from sia.models.value_objects import utcnow
@@ -31,6 +33,7 @@ from sia.models.orm import (
     AttemptRow,
     ConceptPrerequisiteRow,
     ConceptRow,
+    ExplanationRow,
     GoalRow,
     LearnerRow,
     MasteryStateRow,
@@ -40,6 +43,7 @@ from sia.models.orm import (
     ReviewCardRow,
     RoadmapRow,
     StudySessionRow,
+    TeachingApproachRow,
     TurnRow,
 )
 
@@ -258,10 +262,28 @@ class PracticeItemRepository(Repository):
                 answer=item.answer,
                 difficulty=item.difficulty,
                 created_at=_created_at_of(item),
+                explanation_id=item.explanation_id,
             )
         )
         self.session.flush()
         return item
+
+    def unanswered_for_concept(
+        self, learner_id: str, concept_id: str
+    ) -> list[PracticeItem]:
+        """Questions this learner has not answered yet. Empty means: write a new one."""
+        answered = select(AttemptRow.practice_item_id).where(
+            AttemptRow.learner_id == learner_id
+        )
+        rows = self.session.scalars(
+            select(PracticeItemRow)
+            .where(
+                PracticeItemRow.concept_id == concept_id,
+                PracticeItemRow.id.not_in(answered),
+            )
+            .order_by(PracticeItemRow.created_at, PracticeItemRow.id)
+        ).all()
+        return [_practice_item(row) for row in rows]
 
     def get(self, item_id: str) -> Optional[PracticeItem]:
         row = self.session.get(PracticeItemRow, item_id)
@@ -311,10 +333,50 @@ class AttemptRepository(Repository):
                 response_text=attempt.response_text,
                 latency_ms=attempt.latency_ms,
                 attempted_at=attempt.attempted_at,
+                grade=attempt.grade,
+                graded_by=attempt.graded_by,
+                feedback=attempt.feedback,
             )
         )
         self.session.flush()
         return attempt
+
+    def approach_totals(
+        self, learner_id: str, *, concept_ids: Optional[Sequence[str]] = None
+    ) -> dict[str, tuple[int, float]]:
+        """Answers grouped by the teaching approach that produced the question.
+
+        Returns ``{approach_code: (attempts, total_score)}``. The score is the
+        grade the answer was given, or the value of its outcome when the answer
+        was self-reported. Concepts can be narrowed (the policy asks for the
+        phase the learner is in first, then falls back to everything).
+        """
+        score = func.coalesce(
+            AttemptRow.grade,
+            case(
+                (AttemptRow.outcome == "correct", 1.0),
+                (AttemptRow.outcome == "partial", 0.55),
+                else_=0.0,
+            ),
+        )
+        query = (
+            select(TeachingApproachRow.code, func.count(), func.sum(score))
+            .select_from(AttemptRow)
+            .join(PracticeItemRow, PracticeItemRow.id == AttemptRow.practice_item_id)
+            .join(ExplanationRow, ExplanationRow.id == PracticeItemRow.explanation_id)
+            .join(TeachingApproachRow, TeachingApproachRow.id == ExplanationRow.approach_id)
+            .where(AttemptRow.learner_id == learner_id)
+        )
+        if concept_ids is not None:
+            ids = list(dict.fromkeys(concept_ids))
+            if not ids:
+                return {}
+            query = query.where(ExplanationRow.concept_id.in_(ids))
+        query = query.group_by(TeachingApproachRow.code)
+        return {
+            code: (int(count), float(total or 0.0))
+            for code, count, total in self.session.execute(query).all()
+        }
 
     def list_for_learner(self, learner_id: str, *, limit: int = 50) -> list[Attempt]:
         rows = self.session.scalars(
@@ -380,6 +442,108 @@ class ReviewRepository(Repository):
         return card
 
 
+class TeachingApproachRepository(Repository):
+    def add(self, approach: TeachingApproach) -> TeachingApproach:
+        self.session.add(
+            TeachingApproachRow(
+                id=approach.id,
+                code=approach.code,
+                name=approach.name,
+                description=approach.description,
+            )
+        )
+        self.session.flush()
+        return approach
+
+    def get_by_code(self, code: str) -> Optional[TeachingApproach]:
+        row = self.session.scalar(
+            select(TeachingApproachRow).where(TeachingApproachRow.code == code)
+        )
+        return _teaching_approach(row) if row else None
+
+    def all(self) -> list[TeachingApproach]:
+        rows = self.session.scalars(
+            select(TeachingApproachRow).order_by(TeachingApproachRow.code)
+        ).all()
+        return [_teaching_approach(row) for row in rows]
+
+    def count(self) -> int:
+        return int(
+            self.session.scalar(select(func.count()).select_from(TeachingApproachRow)) or 0
+        )
+
+
+class ExplanationRepository(Repository):
+    def add(self, explanation: Explanation) -> Explanation:
+        approach = self.session.scalar(
+            select(TeachingApproachRow).where(
+                TeachingApproachRow.code == explanation.approach_code
+            )
+        )
+        if approach is None:
+            raise LookupError(
+                f"teaching approach {explanation.approach_code!r} is not in the catalog"
+            )
+        self.session.add(
+            ExplanationRow(
+                id=explanation.id,
+                learner_id=explanation.learner_id,
+                concept_id=explanation.concept_id,
+                approach_id=approach.id,
+                depth=explanation.depth,
+                rationale=explanation.rationale,
+                body=explanation.body,
+                created_at=explanation.created_at,
+            )
+        )
+        self.session.flush()
+        return explanation
+
+    def get(self, explanation_id: str) -> Optional[Explanation]:
+        row = self.session.get(ExplanationRow, explanation_id)
+        return self._hydrate(row) if row else None
+
+    def latest_for(self, learner_id: str, concept_id: str) -> Optional[Explanation]:
+        row = self.session.scalar(
+            select(ExplanationRow)
+            .where(
+                ExplanationRow.learner_id == learner_id,
+                ExplanationRow.concept_id == concept_id,
+            )
+            .order_by(ExplanationRow.created_at.desc(), ExplanationRow.id.desc())
+            .limit(1)
+        )
+        return self._hydrate(row) if row else None
+
+    def count(self) -> int:
+        return int(
+            self.session.scalar(select(func.count()).select_from(ExplanationRow)) or 0
+        )
+
+    def count_for_learner(self, learner_id: str) -> int:
+        return int(
+            self.session.scalar(
+                select(func.count())
+                .select_from(ExplanationRow)
+                .where(ExplanationRow.learner_id == learner_id)
+            )
+            or 0
+        )
+
+    def _hydrate(self, row: ExplanationRow) -> Explanation:
+        approach = self.session.get(TeachingApproachRow, row.approach_id)
+        return Explanation(
+            id=row.id,
+            learner_id=row.learner_id,
+            concept_id=row.concept_id,
+            approach_code=approach.code if approach else "",
+            depth=row.depth,
+            rationale=row.rationale,
+            body=row.body,
+            created_at=row.created_at,
+        )
+
+
 class StudySessionRepository(Repository):
     def add(self, session: StudySession) -> StudySession:
         self.session.add(
@@ -432,6 +596,8 @@ class Repositories:
         self.roadmaps = RoadmapRepository(self.session)
         self.items = PracticeItemRepository(self.session)
         self.attempts = AttemptRepository(self.session)
+        self.approaches = TeachingApproachRepository(self.session)
+        self.explanations = ExplanationRepository(self.session)
         self.mastery = MasteryRepository(self.session)
         self.reviews = ReviewRepository(self.session)
         self.study_sessions = StudySessionRepository(self.session)
@@ -470,6 +636,13 @@ def _practice_item(row: PracticeItemRow) -> PracticeItem:
         prompt=row.prompt,
         answer=row.answer,
         difficulty=row.difficulty,
+        explanation_id=row.explanation_id,
+    )
+
+
+def _teaching_approach(row: TeachingApproachRow) -> TeachingApproach:
+    return TeachingApproach(
+        id=row.id, code=row.code, name=row.name, description=row.description
     )
 
 
@@ -482,6 +655,9 @@ def _attempt(row: AttemptRow) -> Attempt:
         response_text=row.response_text,
         latency_ms=row.latency_ms,
         attempted_at=row.attempted_at,
+        grade=row.grade,
+        graded_by=row.graded_by,
+        feedback=row.feedback,
     )
 
 

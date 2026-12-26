@@ -10,27 +10,49 @@ in ``study_sessions``; a "day" is the milestone the learner is working through;
 an answer is an attempt that moves mastery and reschedules the card. Nothing
 here runs SQL: it composes the services and repositories the rest of the app
 already uses, so the browser layer cannot drift from the loop underneath it.
+
+A teaching turn is two-phase, because the lesson is written as it is sent:
+
+    begin_turn -> tokens stream to the browser
+               -> finish(body) stores the explanation, writes the check
+                  question for it, and returns the tail and the metadata
+
+Nothing is written until ``finish`` runs, so a client that disconnects mid
+sentence leaves no half-taught concept behind.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Optional
+from typing import Callable, Iterator, Optional
 
 from sia.models.entities import Concept, Goal, MasteryState, Milestone, Roadmap, StudySession
 from sia.models.repositories import Repositories
-from sia.models.value_objects import GoalStatus, Outcome, TurnRole, band_for, new_id, utcnow
+from sia.models.value_objects import (
+    OUTCOME_SCORE,
+    GoalStatus,
+    GradedBy,
+    Outcome,
+    TurnRole,
+    band_for,
+    new_id,
+    utcnow,
+)
 from sia.services.application import LearningService, RoadmapService
-from sia.services.llm import ScriptedDemoRenderer
 from sia.services.orchestrator import Intent, TurnRouter
 from sia.services.planner import PracticeDecision
-from sia.services.ports import DemoPort, NewsPort, TutorPort
+from sia.services.ports import DemoPort, NewsPort
+from sia.services.teaching import approach_name
+from sia.services.tutoring import TeachingSession, TutoringService
 
 GREETINGS = {
     "hi", "hii", "hey", "hello", "yo", "hlo", "hai", "sup",
     "good morning", "good evening", "good afternoon", "test",
 }
+
+_WORD = re.compile(r"\s*\S+\s*")
 
 
 @dataclass(frozen=True)
@@ -54,6 +76,22 @@ class MilestoneProgress:
 class ChatReply:
     text: str
     meta: dict
+
+
+@dataclass
+class ChatFinish:
+    """What a turn produces once the stream has been read."""
+
+    tail: str
+    meta: dict
+
+
+@dataclass
+class ChatTurn:
+    """A reply being written: tokens now, the rest when ``finish`` is called."""
+
+    tokens: Iterator[str]
+    finish: Callable[[str], ChatFinish]
 
 
 @dataclass
@@ -81,6 +119,11 @@ class AnswerResult:
     due_at: datetime
     message: str
     next_item: Optional[dict] = None
+    grade: Optional[float] = None
+    graded_by: str = "self"
+    feedback: str = ""
+    approach: str = ""
+    approach_name: str = ""
 
 
 class CompanionService:
@@ -89,7 +132,7 @@ class CompanionService:
         *,
         learning: LearningService,
         roadmaps: RoadmapService,
-        tutor: TutorPort,
+        tutoring: TutoringService,
         demo: DemoPort,
         news: NewsPort,
         mastery_threshold: float = 0.80,
@@ -97,7 +140,7 @@ class CompanionService:
     ) -> None:
         self.learning = learning
         self.roadmaps = roadmaps
-        self.tutor = tutor
+        self.tutoring = tutoring
         self.demo = demo
         self.news = news
         self.mastery_threshold = mastery_threshold
@@ -215,6 +258,8 @@ class CompanionService:
         rows = self.milestone_progress(repos, roadmap=roadmap, learner_id=session.learner_id)
         active = next((row for row in rows if row.is_active), None)
         goal = repos.goals.get(roadmap.goal_id)
+        # Reading the plan never writes: a question is only written when the
+        # learner asks to be taught or asks for the next item.
         decision = self._decision(repos, session.learner_id, roadmap)
         return SessionSnapshot(
             session_id=session.id,
@@ -226,20 +271,37 @@ class CompanionService:
             active_node_title=active.milestone.title if active else None,
             goal_statement=goal.statement if goal else "",
             roadmap_id=roadmap.id,
-            practice_item=decision_payload(decision),
+            practice_item=decision_payload(
+                decision, self._explanation_of(repos, decision)
+            ),
         )
 
     def _decision(
-        self, repos: Repositories, learner_id: str, roadmap: Optional[Roadmap], now=None
+        self,
+        repos: Repositories,
+        learner_id: str,
+        roadmap: Optional[Roadmap],
+        *,
+        generate: bool = False,
     ) -> Optional[PracticeDecision]:
         if roadmap is None:
             return None
-        return self.learning.next_decision(
-            repos, learner_id=learner_id, roadmap=roadmap, now=now or utcnow()
+        decision = self.learning.next_decision(
+            repos, learner_id=learner_id, roadmap=roadmap, now=utcnow()
         )
+        if generate and decision is not None and decision.item is None:
+            item = self.tutoring.ensure_item(
+                repos,
+                learner_id=learner_id,
+                concept=decision.concept,
+                mastery=repos.mastery.get(learner_id, decision.concept.id),
+            )
+            decision = decision.with_item(item)
+        return decision
 
     def roadmap_payload(self, repos: Repositories, *, session_id: str) -> dict:
-        """The sidebar: milestones with their concepts and where mastery sits."""
+        """The sidebar: milestones with their concepts, where mastery sits, and
+        which teaching approach the policy is using on this learner right now."""
         snapshot = self.snapshot(repos, session_id=session_id)
         if snapshot.roadmap_id is None:
             return {
@@ -251,6 +313,7 @@ class CompanionService:
                 "current_day": snapshot.current_day,
                 "day_completed": snapshot.day_completed,
                 "practice_item": None,
+                "teaching": None,
             }
         roadmap = repos.roadmaps.get(snapshot.roadmap_id)
         assert roadmap is not None
@@ -258,6 +321,10 @@ class CompanionService:
             repos, roadmap=roadmap, learner_id=snapshot.learner_id
         )
         active = next((row for row in rows if row.is_active), None)
+        decision = self._decision(repos, snapshot.learner_id, roadmap)
+        focus = decision.concept if decision else None
+        if focus is None and active and active.concepts:
+            focus = active.concepts[0].concept
         return {
             "roadmap_id": roadmap.id,
             "goal": snapshot.goal_statement,
@@ -289,46 +356,71 @@ class CompanionService:
             "current_day": snapshot.current_day,
             "day_completed": snapshot.day_completed,
             "practice_item": snapshot.practice_item,
+            "teaching": (
+                self.tutoring.policy_view(
+                    repos, learner_id=snapshot.learner_id, concept=focus
+                )
+                if focus is not None
+                else None
+            ),
         }
 
     # -- the chat ----------------------------------------------------------
 
-    def respond(self, repos: Repositories, *, session_id: str, message: str) -> ChatReply:
+    def respond_stream(
+        self, repos: Repositories, *, session_id: str, message: str
+    ) -> ChatTurn:
+        """Start a reply. Read ``tokens``, then call ``finish`` with what arrived."""
         session = self._session(repos, session_id)
-        learner_id = session.learner_id
         text = (message or "").strip()
         self._turn(repos, session_id, TurnRole.LEARNER, text or "(empty message)")
 
-        roadmap = self._active_roadmap(repos, learner_id)
+        roadmap = self._active_roadmap(repos, session.learner_id)
         if roadmap is None:
-            return self._start_plan(repos, session=session, text=text)
+            return self._plan_turn(repos, session=session, text=text)
 
         intent = self.router.route(text)
+        if intent is Intent.PROGRESS:
+            return self._text_turn(
+                repos,
+                session=session,
+                text=self._progress_text(repos, session=session, roadmap=roadmap),
+            )
         if intent is Intent.DEMO:
-            reply = self._demo_reply(repos, session=session, roadmap=roadmap, text=text)
-        elif intent is Intent.EXPLAIN:
-            reply = self._explain_reply(repos, session=session, roadmap=roadmap, text=text)
-        elif intent is Intent.PROGRESS:
-            reply = self._progress_reply(repos, session=session, roadmap=roadmap)
-        else:
-            reply = self._practice_reply(repos, session=session, roadmap=roadmap)
+            return self._demo_turn(repos, session=session, roadmap=roadmap, text=text)
+        named = self._concept_named_in(repos, roadmap, text) if intent is Intent.EXPLAIN else None
+        return self._teach_turn(repos, session=session, roadmap=roadmap, named=named)
 
-        self._turn(repos, session_id, TurnRole.TUTOR, reply.text)
-        return reply
+    def respond(self, repos: Repositories, *, session_id: str, message: str) -> ChatReply:
+        """The whole reply at once, for callers that do not stream."""
+        turn = self.respond_stream(repos, session_id=session_id, message=message)
+        body = "".join(turn.tokens)
+        finished = turn.finish(body)
+        return ChatReply(text=body + finished.tail, meta=finished.meta)
 
-    def _start_plan(self, repos: Repositories, *, session: StudySession, text: str) -> ChatReply:
+    def _text_turn(
+        self, repos: Repositories, *, session: StudySession, text: str, meta: Optional[dict] = None
+    ) -> ChatTurn:
         snapshot = self.snapshot(repos, session_id=session.id)
+        payload = meta if meta is not None else _meta(snapshot)
+
+        def finish(_body: str) -> ChatFinish:
+            self._turn(repos, session.id, TurnRole.TUTOR, text)
+            return ChatFinish(tail="", meta=payload)
+
+        return ChatTurn(tokens=iter(_WORD.findall(text)), finish=finish)
+
+    def _plan_turn(self, repos: Repositories, *, session: StudySession, text: str) -> ChatTurn:
         if len(text.split()) < 3 or text.strip().lower() in GREETINGS:
-            reply = ChatReply(
+            return self._text_turn(
+                repos,
+                session=session,
                 text=(
                     "Tell me what you want to be able to do, in one sentence, and "
                     "I'll build the roadmap from it. For example: \"I want to build "
                     "and explain a Python backend for interviews\"."
                 ),
-                meta=_meta(snapshot),
             )
-            self._turn(repos, session.id, TurnRole.TUTOR, reply.text)
-            return reply
 
         statement = text[:500]
         goal = repos.goals.add(
@@ -342,88 +434,128 @@ class CompanionService:
         )
         roadmap = self.roadmaps.draft(repos, goal=goal)
         self.roadmaps.confirm(repos, roadmap=roadmap)
+        roadmap = repos.roadmaps.get(roadmap.id) or roadmap
 
-        refreshed = self.snapshot(repos, session_id=session.id)
-        decision = self._decision(repos, session.learner_id, repos.roadmaps.get(roadmap.id))
         lines = [
             f"Roadmap v{roadmap.version} is ready: {len(roadmap.milestones)} milestones "
             f"over {len(roadmap.concepts_in_order())} concepts.",
             "",
         ]
         for milestone in sorted(roadmap.milestones, key=lambda m: m.position):
-            lines.append(f"- {milestone.title}: {len(milestone.concept_ids)} concepts")
-        lines.append("")
-        if decision is not None:
-            lines.append(_practice_line(decision))
-        reply = ChatReply(text="\n".join(lines), meta=_meta(refreshed, decision))
-        self._turn(repos, session.id, TurnRole.TUTOR, reply.text)
-        return reply
+            count = len(milestone.concept_ids)
+            lines.append(
+                f"- {milestone.title}: {count} concept{'s' if count != 1 else ''}"
+            )
+        lines.extend(["", "Here is the first one."])
+        prefix = "\n".join(lines) + "\n\n"
+        return self._teach_turn(
+            repos, session=session, roadmap=roadmap, named=None, prefix=prefix
+        )
 
-    def _practice_reply(
-        self, repos: Repositories, *, session: StudySession, roadmap: Roadmap
-    ) -> ChatReply:
+    def _teach_turn(
+        self,
+        repos: Repositories,
+        *,
+        session: StudySession,
+        roadmap: Roadmap,
+        named: Optional[Concept],
+        prefix: str = "",
+    ) -> ChatTurn:
         snapshot = self.snapshot(repos, session_id=session.id)
         decision = self._decision(repos, session.learner_id, roadmap)
-        if decision is None:
-            text = "This roadmap has no practice items left. Nothing to serve."
-        else:
-            text = _practice_line(decision)
-        return ChatReply(text=text, meta=_meta(snapshot, decision))
+        concept = named or (decision.concept if decision is not None else None)
+        if concept is None:
+            return self._text_turn(
+                repos,
+                session=session,
+                text="This roadmap has nothing to teach yet.",
+            )
 
-    def _explain_reply(
+        learner_id = session.learner_id
+        mastery = repos.mastery.get(learner_id, concept.id)
+        teaching = self.tutoring.begin(
+            repos, learner_id=learner_id, concept=concept, mastery=mastery
+        )
+
+        def tokens() -> Iterator[str]:
+            if prefix:
+                yield from _WORD.findall(prefix)
+            yield from teaching.stream.tokens
+
+        def finish(body: str) -> ChatFinish:
+            explanation = body[len(prefix):] if prefix else body
+            result = self.tutoring.complete(
+                repos,
+                learner_id=learner_id,
+                session=teaching,
+                body=explanation.strip(),
+            )
+            payload = _item_payload(
+                concept=concept,
+                item=result.item,
+                mastery=mastery,
+                reason="lesson",
+                approach=result.explanation.approach_code,
+                depth=result.explanation.depth,
+                rationale=teaching.rationale,
+            )
+            tail = (
+                f"\n\nCheck: {result.item.prompt}\n\n"
+                "Answer it in your own words under the box and I'll grade it. "
+                f"Taught as {approach_name(result.explanation.approach_code).lower()} "
+                f"at depth {result.explanation.depth} because {_lower_first(teaching.rationale)}"
+            )
+            self._turn(repos, session.id, TurnRole.TUTOR, (body + tail).strip())
+            return ChatFinish(tail=tail, meta=_meta(snapshot, practice_item=payload))
+
+        return ChatTurn(tokens=tokens(), finish=finish)
+
+    def _progress_text(
+        self, repos: Repositories, *, session: StudySession, roadmap: Roadmap
+    ) -> str:
+        rows = self.milestone_progress(repos, roadmap=roadmap, learner_id=session.learner_id)
+        views = [view for row in rows for view in row.concepts]
+        mastered = [v for v in views if v.band == "mastered"]
+        due = self.learning.due_concept_ids(repos, learner_id=session.learner_id, now=utcnow())
+        weakest = sorted(views, key=lambda v: (v.score, v.concept.slug))[:3]
+        policy = self.tutoring.policy_view(
+            repos,
+            learner_id=session.learner_id,
+            concept=weakest[0].concept if weakest else None,
+        )
+        lines = [
+            f"{len(mastered)} of {len(views)} concepts mastered, {len(due)} due for review now.",
+            "",
+            "Weakest: " + ", ".join(f"{v.concept.name} ({v.score:.2f})" for v in weakest) + ".",
+            "",
+            f"Teaching approach right now: {policy['chosen']['approach_name']} "
+            f"at depth {policy['chosen']['depth']}. {policy['chosen']['rationale']}",
+        ]
+        return "\n".join(lines)
+
+    def _demo_turn(
         self, repos: Repositories, *, session: StudySession, roadmap: Roadmap, text: str
-    ) -> ChatReply:
+    ) -> ChatTurn:
         snapshot = self.snapshot(repos, session_id=session.id)
         concept = self._concept_named_in(repos, roadmap, text)
         if concept is None:
             decision = self._decision(repos, session.learner_id, roadmap)
             concept = decision.concept if decision else None
         if concept is None:
-            return ChatReply(text="Nothing on this roadmap to explain yet.", meta=_meta(snapshot))
-        mastery = repos.mastery.get(session.learner_id, concept.id)
-        lesson = self.tutor.explain(concept=concept, mastery=mastery)
-        return ChatReply(text=lesson.body, meta=_meta(snapshot))
-
-    def _demo_reply(
-        self, repos: Repositories, *, session: StudySession, roadmap: Roadmap, text: str
-    ) -> ChatReply:
-        snapshot = self.snapshot(repos, session_id=session.id)
-        concept = self._concept_named_in(repos, roadmap, text)
-        if concept is None:
-            decision = self._decision(repos, session.learner_id, roadmap)
-            concept = decision.concept if decision else None
-        if concept is None:
-            return ChatReply(text="Nothing on this roadmap to demo yet.", meta=_meta(snapshot))
+            return self._text_turn(repos, session=session, text="Nothing on this roadmap to demo yet.")
         items = repos.items.items_for_concept(concept.id)
-        demo = self.demo.render(concept=concept, item=items[0] if items else None)
+        self.demo.render(concept=concept, item=items[0] if items else None)
         meta = _meta(snapshot)
         meta["generated_code"] = True
-        return ChatReply(
+        return self._text_turn(
+            repos,
+            session=session,
             text=(
                 f"Here's a demo of {concept.name}. It's open in AI class, with the "
                 "question on the card and the answer behind the button."
             ),
             meta=meta,
         )
-
-    def _progress_reply(
-        self, repos: Repositories, *, session: StudySession, roadmap: Roadmap
-    ) -> ChatReply:
-        snapshot = self.snapshot(repos, session_id=session.id)
-        rows = self.milestone_progress(repos, roadmap=roadmap, learner_id=session.learner_id)
-        views = [view for row in rows for view in row.concepts]
-        mastered = [v for v in views if v.band == "mastered"]
-        due = self.learning.due_concept_ids(repos, learner_id=session.learner_id, now=utcnow())
-        weakest = sorted(views, key=lambda v: (v.score, v.concept.slug))[:3]
-        decision = self._decision(repos, session.learner_id, roadmap)
-        lines = [
-            f"{len(mastered)} of {len(views)} concepts mastered, {len(due)} due for review now.",
-            "",
-            "Weakest: " + ", ".join(f"{v.concept.name} ({v.score:.2f})" for v in weakest) + ".",
-        ]
-        if decision is not None:
-            lines.extend(["", _practice_line(decision)])
-        return ChatReply(text="\n".join(lines), meta=_meta(snapshot, decision))
 
     # -- writing -----------------------------------------------------------
 
@@ -433,10 +565,11 @@ class CompanionService:
         *,
         session_id: str,
         practice_item_id: str,
-        outcome: str,
+        outcome: Optional[str] = None,
         response: str = "",
         latency_ms: int = 0,
     ) -> AnswerResult:
+        """Record an answer. Graded by default; an explicit outcome is an override."""
         session = self._session(repos, session_id)
         roadmap = self._active_roadmap(repos, session.learner_id)
         if roadmap is None:
@@ -444,38 +577,87 @@ class CompanionService:
         item = repos.items.get(practice_item_id)
         if item is None:
             raise LookupError(f"practice item {practice_item_id} not found")
+        concept = repos.concepts.get(item.concept_id)
+        if concept is None:
+            raise LookupError(f"practice item {practice_item_id} points at a missing concept")
+
+        if outcome:
+            parsed = Outcome.parse(outcome)
+            grade = OUTCOME_SCORE[parsed]
+            graded_by = GradedBy.SELF.value
+            feedback = ""
+        else:
+            judged = self.tutoring.grade(concept=concept, item=item, answer=response)
+            parsed, grade = judged.outcome, judged.score
+            graded_by, feedback = judged.graded_by, judged.feedback
 
         result = self.learning.record_attempt(
             repos,
             learner_id=session.learner_id,
             item=item,
-            outcome=Outcome.parse(outcome),
+            outcome=parsed,
             response_text=response,
             latency_ms=latency_ms,
             at=utcnow(),
             roadmap=roadmap,
+            grade=grade,
+            graded_by=graded_by,
+            feedback=feedback,
         )
+
         following = result.next
-        lines = [
-            f"Recorded: {result.attempt.outcome}. {result.concept.name} is now "
-            f"{result.mastery.score:.2f} ({result.mastery.band.value}), next review in "
-            f"{result.card.interval_days:g} day(s).",
-        ]
+        next_payload = None
         if following is not None:
-            lines.extend(["", _practice_line(following)])
+            following = following.with_item(
+                self.tutoring.ensure_item(
+                    repos,
+                    learner_id=session.learner_id,
+                    concept=following.concept,
+                    mastery=repos.mastery.get(session.learner_id, following.concept.id),
+                )
+            )
+            next_payload = decision_payload(
+                following, self._explanation_of(repos, following)
+            )
+
+        explanation = (
+            repos.explanations.get(item.explanation_id) if item.explanation_id else None
+        )
+        judged_text = (
+            f"Graded {grade:.2f} ({result.attempt.outcome})"
+            if graded_by != GradedBy.SELF.value
+            else f"Recorded as {result.attempt.outcome}"
+        )
+        lines = [f"{judged_text} on {concept.name}."]
+        if feedback:
+            lines.append(feedback)
+        lines.append(
+            f"Mastery is now {result.mastery.score:.2f} ({result.mastery.band.value}), "
+            f"next review in {result.card.interval_days:g} day(s)."
+        )
+        if next_payload is not None:
+            lines.extend(["", _practice_line(next_payload)])
         message = "\n".join(lines)
-        self._turn(repos, session_id, TurnRole.LEARNER, f"answer: {result.attempt.outcome}")
+
+        self._turn(repos, session_id, TurnRole.LEARNER, f"answer: {response or result.attempt.outcome}")
         self._turn(repos, session_id, TurnRole.TUTOR, message)
         return AnswerResult(
             attempt_id=result.attempt.id,
-            concept_name=result.concept.name,
+            concept_name=concept.name,
             outcome=result.attempt.outcome,
             mastery=result.mastery.score,
             band=result.mastery.band.value,
             interval_days=result.card.interval_days,
             due_at=result.card.due_at,
             message=message,
-            next_item=decision_payload(following),
+            next_item=next_payload,
+            grade=grade,
+            graded_by=graded_by,
+            feedback=feedback,
+            approach=explanation.approach_code if explanation else "",
+            approach_name=(
+                approach_name(explanation.approach_code) if explanation else ""
+            ),
         )
 
     def advance(self, repos: Repositories, *, session_id: str) -> dict:
@@ -626,6 +808,12 @@ class CompanionService:
         except ValueError:  # empty turn: nothing to store
             pass
 
+    @staticmethod
+    def _explanation_of(repos: Repositories, decision: Optional[PracticeDecision]):
+        if decision is None or decision.item is None or not decision.item.explanation_id:
+            return None
+        return repos.explanations.get(decision.item.explanation_id)
+
     def _concept_named_in(
         self, repos: Repositories, roadmap: Roadmap, text: str
     ) -> Optional[Concept]:
@@ -634,6 +822,10 @@ class CompanionService:
             if concept.slug in lowered or concept.name.lower() in lowered:
                 return concept
         return None
+
+
+def _lower_first(text: str) -> str:
+    return text[:1].lower() + text[1:] if text else text
 
 
 def _concept_progress(concept: Concept, state: Optional[MasteryState]) -> ConceptProgress:
@@ -648,8 +840,45 @@ def _concept_progress(concept: Concept, state: Optional[MasteryState]) -> Concep
     )
 
 
-def decision_payload(decision: Optional[PracticeDecision]) -> Optional[dict]:
-    if decision is None:
+def _item_payload(
+    *,
+    concept: Concept,
+    item,
+    mastery: Optional[MasteryState],
+    reason: str,
+    approach: str = "",
+    depth: int = 0,
+    rationale: str = "",
+) -> Optional[dict]:
+    if item is None:
+        return None
+    score = mastery.score if mastery else 0.0
+    evidence = mastery.evidence_count if mastery else 0
+    return {
+        "id": item.id,
+        "prompt": item.prompt,
+        "difficulty": item.difficulty,
+        "concept": concept.name,
+        "concept_slug": concept.slug,
+        "mastery": score,
+        "reason": reason,
+        "approach": approach,
+        "approach_name": approach_name(approach) if approach else "",
+        "depth": depth,
+        "rationale": rationale,
+        "explanation": (
+            f"{concept.name} was chosen because it is "
+            f"{_REASON_TEXT.get(reason, reason)} "
+            f"(mastery {score:.2f}, {evidence} "
+            f"{'attempt' if evidence == 1 else 'attempts'} so far)."
+        ),
+    }
+
+
+def decision_payload(
+    decision: Optional[PracticeDecision], explanation=None
+) -> Optional[dict]:
+    if decision is None or decision.item is None:
         return None
     return {
         "id": decision.item.id,
@@ -659,6 +888,12 @@ def decision_payload(decision: Optional[PracticeDecision]) -> Optional[dict]:
         "concept_slug": decision.concept.slug,
         "mastery": decision.mastery,
         "reason": decision.reason,
+        "approach": explanation.approach_code if explanation else "",
+        "approach_name": (
+            approach_name(explanation.approach_code) if explanation else ""
+        ),
+        "depth": explanation.depth if explanation else 0,
+        "rationale": explanation.rationale if explanation else "",
         "explanation": (
             f"{decision.concept.name} was chosen because it is "
             f"{_REASON_TEXT.get(decision.reason, decision.reason)} "
@@ -672,21 +907,21 @@ _REASON_TEXT = {
     "due_review": "a review that is due, lowest mastery first",
     "frontier": "the weakest concept whose prerequisites are met",
     "maintenance": "the weakest concept overall, because nothing is due",
+    "lesson": "the concept you are on",
 }
 
 
-def _practice_line(decision: PracticeDecision) -> str:
+def _practice_line(payload: dict) -> str:
     return (
-        f"Next up: {decision.concept.name}.\n\n"
-        f"{decision.item.prompt}\n"
-        f"(difficulty {decision.item.difficulty} of 5)\n\n"
-        f"Why this one: {decision_payload(decision)['explanation']}\n\n"
-        "Answer it with the buttons under the box and I'll record how you did."
+        f"Next up: {payload['concept']}.\n\n"
+        f"{payload['prompt']}\n"
+        f"(difficulty {payload['difficulty']} of 5)\n\n"
+        f"Why this one: {payload['explanation']}"
     )
 
 
-def _meta(snapshot: SessionSnapshot, decision: Optional[PracticeDecision] = None) -> dict:
-    item = decision_payload(decision) if decision is not None else snapshot.practice_item
+def _meta(snapshot: SessionSnapshot, practice_item: Optional[dict] = None) -> dict:
+    item = practice_item if practice_item is not None else snapshot.practice_item
     return {
         "roadmap_status": snapshot.roadmap_status,
         "active_node_title": snapshot.active_node_title,

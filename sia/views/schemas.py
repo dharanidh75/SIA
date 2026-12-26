@@ -3,6 +3,10 @@
 Validation happens here, at the edge, so the services can assume well-formed
 input. Field constraints mirror the CHECK constraints in the schema: a request
 that would violate the database is rejected with a 422 before it gets there.
+
+An answer carries either free text (which the model grades) or an outcome (which
+overrides the model). Both are optional here and the controller rejects a body
+that has neither, because "one of these two" is not a pydantic field type.
 """
 
 from __future__ import annotations
@@ -20,8 +24,12 @@ class CreateGoalRequest(BaseModel):
 
 class SubmitAttemptRequest(BaseModel):
     practice_item_id: str = Field(min_length=1)
-    outcome: str = Field(pattern="^(correct|partial|incorrect)$")
-    response: str = Field(default="", max_length=4000)
+    response: str = Field(default="", max_length=4000, description="The answer, to be graded.")
+    outcome: str | None = Field(
+        default=None,
+        pattern="^(correct|partial|incorrect)$",
+        description="Manual override of the grade.",
+    )
     latency_ms: int = Field(default=0, ge=0, le=86_400_000)
 
 
@@ -57,8 +65,8 @@ class ChatStreamRequest(BaseModel):
 class UiAttemptRequest(BaseModel):
     session_id: str = Field(min_length=1, max_length=64)
     practice_item_id: str = Field(min_length=1, max_length=64)
-    outcome: str = Field(pattern="^(correct|partial|incorrect)$")
     response: str = Field(default="", max_length=4000)
+    outcome: str | None = Field(default=None, pattern="^(correct|partial|incorrect)$")
     latency_ms: int = Field(default=0, ge=0, le=86_400_000)
 
 

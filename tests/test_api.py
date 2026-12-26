@@ -7,9 +7,13 @@ def test_health_reports_the_scripted_tutor(client):
     body = client.get("/health").json()
     assert body["status"] == "ok"
     assert body["tutor"] == "scripted"
+    assert body["grader"] == "scripted"
     assert body["roadmap_planner"] == "scripted"
     assert body["concepts"] == 9
-    assert body["practice_items"] == 26
+    # No question bank: every question is written on demand for one learner.
+    assert body["practice_items"] == 0
+    assert body["approaches"] == 6
+    assert body["explanations"] == 0
 
 
 def test_create_learner_then_read_it_back(client, learner):

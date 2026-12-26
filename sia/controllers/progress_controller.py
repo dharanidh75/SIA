@@ -33,4 +33,11 @@ def get_progress(
     decision = services.learning.next_decision(
         repos, learner_id=learner_id, roadmap=roadmap, now=now
     )
-    return view.model_copy(update={"next": decision_view(decision)})
+    approach, depth = "", 0
+    if decision is not None and decision.item is not None and decision.item.explanation_id:
+        explanation = repos.explanations.get(decision.item.explanation_id)
+        if explanation is not None:
+            approach, depth = explanation.approach_code, explanation.depth
+    return view.model_copy(
+        update={"next": decision_view(decision, approach=approach, depth=depth)}
+    )

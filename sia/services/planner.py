@@ -15,6 +15,12 @@ Priority order, highest first:
    due and nothing is on the frontier (for example, everything is mastered and
    the next review is days away).
 
+The planner chooses a *concept*. Which question to ask about it is a separate
+decision: an unanswered question the tutor already wrote is reused, and when
+there is none the tutor writes one (see ``services/tutoring.py``). There is no
+question bank, so a concept with no questions yet is still a candidate and the
+decision comes back with ``item=None``.
+
 Ties are broken by concept slug, then item id, so the same inputs always
 produce the same decision. That is what makes the policy testable.
 """
@@ -31,11 +37,21 @@ from sia.models.entities import Concept, MasteryState, PracticeItem, ReviewCard
 @dataclass(frozen=True)
 class PracticeDecision:
     concept: Concept
-    item: PracticeItem
+    item: Optional[PracticeItem]
     reason: str          # due_review | frontier | maintenance
     mastery: float
     due_at: Optional[datetime] = None
     evidence_count: int = 0
+
+    def with_item(self, item: Optional[PracticeItem]) -> "PracticeDecision":
+        return PracticeDecision(
+            concept=self.concept,
+            item=item,
+            reason=self.reason,
+            mastery=self.mastery,
+            due_at=self.due_at,
+            evidence_count=self.evidence_count,
+        )
 
 
 class AdaptivePlanner:
@@ -60,7 +76,7 @@ class AdaptivePlanner:
         candidates = [
             concepts[cid]
             for cid in dict.fromkeys(roadmap_concept_ids)
-            if cid in concepts and items_by_concept.get(cid)
+            if cid in concepts
         ]
         if not candidates:
             return None
@@ -129,7 +145,7 @@ class AdaptivePlanner:
         state = mastery.get(concept.id)
         return PracticeDecision(
             concept=concept,
-            item=self._pick_item(items_by_concept[concept.id], attempt_counts),
+            item=self._pick_item(items_by_concept.get(concept.id, ()), attempt_counts),
             reason=reason,
             mastery=score,
             due_at=due_at,
@@ -139,8 +155,14 @@ class AdaptivePlanner:
     @staticmethod
     def _pick_item(
         items: Sequence[PracticeItem], attempt_counts: Mapping[str, int]
-    ) -> PracticeItem:
-        """Fewest attempts first, then easiest, then id - deterministic."""
+    ) -> Optional[PracticeItem]:
+        """Fewest attempts first, then easiest, then id - deterministic.
+
+        ``None`` means the tutor has not written a question for this concept yet;
+        the caller asks it to write one.
+        """
+        if not items:
+            return None
         return sorted(
             items,
             key=lambda item: (attempt_counts.get(item.id, 0), item.difficulty, item.id),

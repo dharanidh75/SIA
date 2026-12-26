@@ -37,7 +37,8 @@ def planner() -> AdaptivePlanner:
     return AdaptivePlanner(prerequisite_threshold=0.6, mastery_threshold=0.8)
 
 
-def test_returns_none_when_nothing_has_items(planner):
+def test_a_concept_with_no_question_yet_is_still_a_candidate(planner):
+    """There is no question bank, so the planner cannot require a stored item."""
     decision = planner.choose(
         concepts={"id-a": concept("a")},
         roadmap_concept_ids=["id-a"],
@@ -48,7 +49,9 @@ def test_returns_none_when_nothing_has_items(planner):
         attempt_counts={},
         now=NOW,
     )
-    assert decision is None
+    assert decision is not None
+    assert decision.concept.slug == "a"
+    assert decision.item is None, "the tutor still has to write the question"
 
 
 def test_serves_the_lowest_mastery_frontier_concept(planner):

@@ -96,6 +96,34 @@ class ConceptPrerequisiteRow(Base):
     )
 
 
+class TeachingApproachRow(Base):
+    __tablename__ = "teaching_approaches"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    code: Mapped[str] = mapped_column(String(40), nullable=False, unique=True)
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+
+
+class ExplanationRow(Base):
+    __tablename__ = "explanations"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    learner_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("learners.id"), nullable=False
+    )
+    concept_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("concepts.id"), nullable=False
+    )
+    approach_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("teaching_approaches.id"), nullable=False
+    )
+    depth: Mapped[int] = mapped_column(Integer, nullable=False)
+    rationale: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    body: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
 class PracticeItemRow(Base):
     __tablename__ = "practice_items"
 
@@ -105,6 +133,9 @@ class PracticeItemRow(Base):
     answer: Mapped[str] = mapped_column(Text, nullable=False)
     difficulty: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    explanation_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("explanations.id"), nullable=True
+    )
 
 
 class StudySessionRow(Base):
@@ -140,6 +171,9 @@ class AttemptRow(Base):
     response_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
     latency_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     attempted_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    grade: Mapped[float | None] = mapped_column(Float, nullable=True)
+    graded_by: Mapped[str] = mapped_column(String(20), nullable=False, default="self")
+    feedback: Mapped[str] = mapped_column(Text, nullable=False, default="")
 
 
 class MasteryStateRow(Base):

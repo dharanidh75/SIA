@@ -4,6 +4,10 @@ The React app was written against v1's shapes, so these presenters reproduce
 those shapes from the v2 snapshot: same field names, same meaning where the
 meaning still exists, and an explicit note in the README where it does not
 (``current_tech_stack`` is the goal statement, a "day" is a milestone).
+
+Two things are new, because the app now shows them: an answer carries the grade
+and the feedback that produced it, and the sidebar carries the teaching policy
+so the learner can see how SIA has decided to teach them.
 """
 
 from __future__ import annotations
@@ -47,6 +51,7 @@ class RoadmapCard(BaseModel):
     current_day: int = 1
     day_completed: bool = False
     practice_item: Optional[dict] = None
+    teaching: Optional[dict] = None
 
 
 class AnswerCard(BaseModel):
@@ -60,6 +65,11 @@ class AnswerCard(BaseModel):
     interval_days: float
     due_at: datetime
     practice_item: Optional[dict] = None
+    grade: Optional[float] = None
+    graded_by: str = "self"
+    feedback: str = ""
+    approach: str = ""
+    approach_name: str = ""
 
 
 class ActionCard(BaseModel):
@@ -122,6 +132,7 @@ def roadmap_card(payload: dict) -> RoadmapCard:
         current_day=payload.get("current_day", 1),
         day_completed=payload.get("day_completed", False),
         practice_item=payload.get("practice_item"),
+        teaching=payload.get("teaching"),
     )
 
 
@@ -137,4 +148,9 @@ def answer_card(result: AnswerResult) -> AnswerCard:
         interval_days=result.interval_days,
         due_at=result.due_at,
         practice_item=result.next_item,
+        grade=result.grade,
+        graded_by=result.graded_by,
+        feedback=result.feedback,
+        approach=result.approach,
+        approach_name=result.approach_name,
     )

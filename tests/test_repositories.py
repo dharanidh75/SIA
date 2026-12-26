@@ -34,9 +34,10 @@ def seeded(repos):
 def test_seed_is_idempotent(seeded):
     first = seed(seeded.session)
     second = seed(seeded.session)
-    assert first == {"concepts": 0, "practice_items": 0} or first["concepts"] == 0
-    assert second == {"concepts": 0, "practice_items": 0}
+    assert first["concepts"] == 0
+    assert second == {"concepts": 0, "approaches": 0}
     assert len(seeded.concepts.all()) == 9
+    assert len(seeded.approaches.all()) == 6
 
 
 def test_learner_round_trip(repos):

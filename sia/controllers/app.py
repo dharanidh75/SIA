@@ -31,11 +31,18 @@ from sia.db.seed import seed
 from sia.db.session import build_engine, build_session_factory, ensure_parent_dir
 from sia.services.application import LearningService, RoadmapService
 from sia.services.companion import CompanionService
-from sia.services.llm import build_demo_renderer, build_roadmap_planner, build_tutor
+from sia.services.llm import (
+    build_demo_renderer,
+    build_grader,
+    build_roadmap_planner,
+    build_tutor,
+)
 from sia.services.mastery import EwmaMasteryModel
 from sia.services.news import build_news
 from sia.services.planner import AdaptivePlanner
 from sia.services.scheduling import MasteryIntervalScheduler
+from sia.services.teaching import TeachingPolicy
+from sia.services.tutoring import TutoringService
 
 UI_ORIGINS = [
     "http://localhost:5173",
@@ -63,6 +70,10 @@ def build_services(settings: Settings) -> Services:
     demo = build_demo_renderer(
         settings.tutor_backend, api_key=settings.groq_api_key, model=settings.groq_model
     )
+    grader = build_grader(
+        settings.grader_backend, api_key=settings.groq_api_key, model=settings.groq_model
+    )
+    policy = TeachingPolicy()
     news = build_news(settings.news_backend, timeout=settings.news_timeout)
     learning = LearningService(
         mastery_model=mastery_model,
@@ -72,18 +83,22 @@ def build_services(settings: Settings) -> Services:
         prerequisite_threshold=settings.prerequisite_threshold,
     )
     roadmaps = RoadmapService(roadmap_planner)
+    tutoring = TutoringService(tutor=tutor, grader=grader, policy=policy)
     return Services(
         mastery_model=mastery_model,
         scheduler=scheduler,
         planner=planner,
         tutor=tutor,
+        grader=grader,
         roadmap_planner=roadmap_planner,
+        policy=policy,
         learning=learning,
         roadmaps=roadmaps,
+        tutoring=tutoring,
         companion=CompanionService(
             learning=learning,
             roadmaps=roadmaps,
-            tutor=tutor,
+            tutoring=tutoring,
             demo=demo,
             news=news,
             mastery_threshold=settings.mastery_threshold,
@@ -119,9 +134,11 @@ def create_app(
         version=__version__,
         description=(
             "Self-improving learning loop: attempts update mastery, mastery drives "
-            "the review schedule, the schedule decides what is served next. The "
-            "React app in frontend/ talks to the /session, /chat, /roadmap, "
-            "/attempt, /news and /demo endpoints."
+            "the review schedule, the schedule decides what is served next, and "
+            "every explanation records the teaching approach it used so feedback "
+            "scores the approach as well as the concept. The React app in "
+            "frontend/ talks to the /session, /chat, /roadmap, /attempt, /news "
+            "and /demo endpoints."
         ),
     )
     app.state.settings = settings

@@ -22,7 +22,14 @@ from sia.models.entities import (
     Roadmap,
 )
 from sia.models.repositories import Repositories
-from sia.models.value_objects import GoalStatus, Outcome, Phase, RoadmapStatus, new_id
+from sia.models.value_objects import (
+    OUTCOME_SCORE,
+    GoalStatus,
+    Outcome,
+    Phase,
+    RoadmapStatus,
+    new_id,
+)
 from sia.services.mastery import MasteryModel
 from sia.services.planner import AdaptivePlanner, PracticeDecision
 from sia.services.ports import RoadmapPlannerPort
@@ -93,7 +100,17 @@ class LearningService:
         latency_ms: int = 0,
         at: datetime,
         roadmap: Optional[Roadmap] = None,
+        grade: Optional[float] = None,
+        graded_by: str = "self",
+        feedback: str = "",
     ) -> AttemptResult:
+        """Write the answer, move mastery, reschedule the card, choose what is next.
+
+        ``outcome`` is what the mastery model consumes. When the answer was
+        graded, ``grade`` is the number the grade came from and ``graded_by``
+        says who produced it; when the learner judged it themselves, the outcome
+        is theirs and the grade is that outcome's value.
+        """
         concept = repos.concepts.get(item.concept_id)
         if concept is None:
             raise LookupError(f"practice item {item.id} points at a missing concept")
@@ -106,6 +123,9 @@ class LearningService:
             response_text=response_text,
             latency_ms=latency_ms,
             attempted_at=at,
+            grade=OUTCOME_SCORE[outcome] if grade is None else grade,
+            graded_by=graded_by,
+            feedback=feedback,
         )
         repos.attempts.add(attempt)
 

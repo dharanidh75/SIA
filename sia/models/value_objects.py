@@ -27,12 +27,57 @@ class Outcome(str, Enum):
             raise ValueError(f"outcome must be one of: {allowed}") from exc
 
 
+class TeachingApproach(str, Enum):
+    """How a concept was taught. The set is a taxonomy, not content: it is the
+    thing the teaching policy learns over, one arm of a bandit per learner."""
+
+    DEFINITION = "definition"
+    WORKED_EXAMPLE = "worked_example"
+    ANALOGY = "analogy"
+    CODE = "code"
+    COUNTER_EXAMPLE = "counter_example"
+    SOCRATIC = "socratic"
+
+
+class GradedBy(str, Enum):
+    """Who decided how an answer went. Mirrors the CHECK on attempts.graded_by."""
+
+    MODEL = "model"
+    SCRIPTED = "scripted"
+    SELF = "self"
+
+
 class MasteryBand(str, Enum):
     UNSEEN = "unseen"
     NOVICE = "novice"
     DEVELOPING = "developing"
     PROFICIENT = "proficient"
     MASTERED = "mastered"
+
+
+# What an outcome is worth when it has to become a number: the mastery model's
+# target, and the score a self-reported answer is credited with.
+OUTCOME_SCORE = {
+    Outcome.CORRECT: 1.0,
+    Outcome.PARTIAL: 0.55,
+    Outcome.INCORRECT: 0.0,
+}
+
+# Where a grade stops being "partial" and becomes "correct". Stated here because
+# the mastery model, the grader and the README all have to agree on it.
+GRADE_CORRECT = 0.75
+GRADE_PARTIAL = 0.40
+
+
+def outcome_for_grade(score: float) -> Outcome:
+    """Turn a 0..1 grade into the outcome the mastery model consumes."""
+    if not 0.0 <= score <= 1.0:
+        raise ValueError("a grade must be within [0, 1]")
+    if score >= GRADE_CORRECT:
+        return Outcome.CORRECT
+    if score >= GRADE_PARTIAL:
+        return Outcome.PARTIAL
+    return Outcome.INCORRECT
 
 
 def band_for(score: float, evidence_count: int = 1) -> MasteryBand:

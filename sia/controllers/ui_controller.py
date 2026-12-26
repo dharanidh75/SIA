@@ -2,13 +2,12 @@
 
 These are the v1 paths, served from the v2 loop. The controller stays thin: it
 validates the body, asks ``CompanionService`` one question, and hands the answer
-to a presenter. The only paths here that v1 did not have are ``POST /attempt``
-(the UI needs a way to say how an answer went, which v1 never asked) and
-``GET /session/{id}/state``.
+to a presenter.
 
-``POST /chat/stream`` speaks SSE because the React app reads it that way. The
-reply is computed in one go and then streamed word by word for the typing
-effect; newlines travel as ``\\n`` so every event stays on one line.
+``POST /chat/stream`` is a real token stream: the tutor's words are forwarded as
+they are written, then one ``[META]`` packet carries the session state and the
+check question the tutor wrote for the lesson. The stream owns its own database
+session, because a streaming response outlives the request that started it.
 """
 
 from __future__ import annotations
@@ -16,7 +15,7 @@ from __future__ import annotations
 import json
 import re
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from sia.controllers.deps import Services, get_repos, get_services
@@ -42,7 +41,12 @@ from sia.views.ui_presenters import (
 
 router = APIRouter(tags=["app"])
 
-_WORD = re.compile(r"\S+\s*")
+_WORD = re.compile(r"\s*\S+\s*")
+
+
+def _sse(token: str) -> str:
+    """One SSE event. Newlines travel escaped so every event stays on one line."""
+    return "data: " + token.replace("\r", "").replace("\n", "\\n") + "\n\n"
 
 
 @router.post("/session/init", response_model=SessionCard)
@@ -99,7 +103,12 @@ def submit_attempt(
     repos: Repositories = Depends(get_repos),
     services: Services = Depends(get_services),
 ) -> AnswerCard:
-    """How an answer went, in the learner's own words: correct, partial, missed."""
+    """An answer, graded by the model. ``outcome`` is the manual override."""
+    if not body.outcome and not body.response.strip():
+        raise HTTPException(
+            status_code=422,
+            detail="send a written answer to be graded, or an outcome to override",
+        )
     result = services.companion.record_answer(
         repos,
         session_id=body.session_id,
@@ -152,18 +161,37 @@ def generate_demo(
 @router.post("/chat/stream")
 def chat_stream(
     body: ChatStreamRequest,
-    repos: Repositories = Depends(get_repos),
+    request: Request,
     services: Services = Depends(get_services),
 ) -> StreamingResponse:
-    reply = services.companion.respond(
-        repos, session_id=body.session_id, message=body.user_input
-    )
+    session = request.app.state.session_factory()
+    repos = Repositories(session)
+    try:
+        turn = services.companion.respond_stream(
+            repos, session_id=body.session_id, message=body.user_input
+        )
+    except Exception:
+        repos.rollback()
+        session.close()
+        raise
 
     def events():
-        for match in _WORD.finditer(reply.text):
-            token = match.group(0).replace("\r", "").replace("\n", "\\n")
-            yield f"data: {token}\n\n"
-        yield "data: [META]" + json.dumps(reply.meta) + "\n\n"
+        written: list[str] = []
+        try:
+            for token in turn.tokens:
+                written.append(token)
+                yield _sse(token)
+            finished = turn.finish("".join(written))
+            repos.commit()
+        except Exception as exc:  # the reply died mid-sentence: say so, do not hang
+            repos.rollback()
+            yield "data: [META]" + json.dumps({"error": str(exc)}) + "\n\n"
+            return
+        finally:
+            session.close()
+        for token in _WORD.findall(finished.tail):
+            yield _sse(token)
+        yield "data: [META]" + json.dumps(finished.meta) + "\n\n"
 
     return StreamingResponse(
         events(),

@@ -13,8 +13,10 @@ from sia.services.application import LearningService, RoadmapService
 from sia.services.companion import CompanionService
 from sia.services.mastery import MasteryModel
 from sia.services.planner import AdaptivePlanner
-from sia.services.ports import RoadmapPlannerPort, TutorPort
+from sia.services.ports import GraderPort, RoadmapPlannerPort, TutorPort
 from sia.services.scheduling import ReviewScheduler
+from sia.services.teaching import TeachingPolicy
+from sia.services.tutoring import TutoringService
 
 
 @dataclass
@@ -23,9 +25,12 @@ class Services:
     scheduler: ReviewScheduler
     planner: AdaptivePlanner
     tutor: TutorPort
+    grader: GraderPort
     roadmap_planner: RoadmapPlannerPort
+    policy: TeachingPolicy
     learning: LearningService
     roadmaps: RoadmapService
+    tutoring: TutoringService
     companion: CompanionService
 
 

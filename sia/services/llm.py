@@ -1,27 +1,54 @@
-"""Adapters for the two LLM ports.
+"""Adapters for the model-shaped jobs.
 
-``scripted`` needs nothing: it renders a lesson from the concept record and the
-learner's current mastery band, and drafts a roadmap by matching the goal
-statement against the concept catalog. It is what runs in tests and in any
-deployment without a key.
+``scripted`` needs nothing: it renders the concept record in the shape of the
+chosen teaching approach, writes the check question for that approach, and
+grades an answer by how much of the reference answer it actually covers. It is
+what runs in tests and in any deployment without a key, and it is what a model
+adapter falls back to rather than inventing an answer when a call fails.
 
-``groq`` calls Groq's OpenAI-compatible chat endpoint with httpx. If the call
-fails for any reason the adapter falls back to the scripted behaviour and says
-so in the response's ``source`` field, rather than pretending it answered.
+``groq`` speaks Groq's OpenAI-compatible API with httpx. Explanations stream
+token by token; the check question and the grade are single JSON calls.
+
+Nothing in this module is vendor-specific above the adapter class. A different
+provider means one more adapter and one more branch in the ``build_*``
+functions, not a change anywhere else in the system.
 """
 
 from __future__ import annotations
 
 import json
-from typing import Optional, Sequence
+import re
+from typing import Iterator, Optional, Sequence
 
 import httpx
 
 from sia.models.entities import Concept, MasteryState, PracticeItem
-from sia.models.value_objects import MasteryBand
-from sia.services.ports import Demo, DemoPort, Lesson, MilestoneDraft
+from sia.models.value_objects import (
+    MasteryBand,
+    Outcome,
+    TeachingApproach,
+    outcome_for_grade,
+)
+from sia.services.ports import (
+    CheckQuestion,
+    Demo,
+    DemoPort,
+    ExplanationStream,
+    Grade,
+    GraderPort,
+    Lesson,
+    MilestoneDraft,
+    RoadmapPlannerPort,
+    TutorPort,
+)
+from sia.services.teaching import BY_CODE, DEPTH_TEXT, phase_of
 
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+
+# Groq's catalogue changes; this is what the account had when the adapter was
+# last run against the live API. `GROQ_MODEL` overrides it, and a model that has
+# been retired degrades to the scripted adapter rather than breaking the app.
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
 
 PHASE_ORDER = {"foundational": 0, "intermediate": 1, "advanced": 2}
 
@@ -34,49 +61,320 @@ _STUDY_HINT = {
 }
 
 
+_PHASE_PREFIX = re.compile(r"^(foundational|intermediate|advanced)\s*:\s*", re.IGNORECASE)
+
+
+def _without_phase(description: str) -> str:
+    """The reference answer, without the catalog's "Intermediate: " prefix."""
+    return _PHASE_PREFIX.sub("", description or "").strip()
+
+
+def _words(text: str) -> list[str]:
+    """Split into tokens that keep their trailing whitespace, so joining is lossless."""
+    return re.findall(r"\S+\s*", text)
+
+
+# -- the scripted tutor -----------------------------------------------------
+
+_SCRIPTED_SHAPE = {
+    TeachingApproach.DEFINITION.value: (
+        "Here it is in the plainest form I have.\n\n"
+        "{description}\n\n"
+        "Read it twice. The first clause says what it is, the second says where "
+        "it applies. If you can say it back in one sentence without the words "
+        '"thing" or "stuff", you have it.'
+    ),
+    TeachingApproach.WORKED_EXAMPLE.value: (
+        "A worked example needs a case, and this tutor only has the concept "
+        "record, so the case is yours to pick.\n\n"
+        "{description}\n\n"
+        "Do this now: name one thing you built or used this week, and point at "
+        "{name} inside it. Then say what would have broken without it. That is "
+        "the walk-through."
+    ),
+    TeachingApproach.ANALOGY.value: (
+        "An analogy is a mapping, and the useful half is where it breaks.\n\n"
+        "{description}\n\n"
+        "Finish this: {name} is to a system what ____ is to ____. Then, "
+        "immediately, say where that mapping stops being true. The second half "
+        "is the part that teaches you something."
+    ),
+    TeachingApproach.CODE.value: (
+        "Code would be five lines here, and this tutor cannot run it for you.\n\n"
+        "{description}\n\n"
+        "Write the smallest program that shows {name}, print one intermediate "
+        "value, and predict the output before you run it. If the prediction is "
+        "wrong, you have found the exact thing to study."
+    ),
+    TeachingApproach.COUNTER_EXAMPLE.value: (
+        "Counter-examples teach the boundary, which is the part people skip.\n\n"
+        "{description}\n\n"
+        "Find a case where the rule looks like it applies and does not. Ask "
+        "what has to be true for {name} to work at all. Whatever that is, that "
+        "is the concept."
+    ),
+    TeachingApproach.SOCRATIC.value: (
+        "Three questions, no answers. Answer them before reading on.\n\n"
+        "{description}\n\n"
+        "1. What does {name} solve that a simpler approach does not?\n"
+        "2. What breaks first if you get it wrong?\n"
+        "3. Where would you expect to see it in something you have already used?\n\n"
+        "All three: you know it. Only the first: you know the definition."
+    ),
+}
+
+_SCRIPTED_EDGE = (
+    "\n\nAt depth {depth}: also work out the failure mode. What does {name} look "
+    "like when it is half-applied, and how would you notice?"
+)
+
+_SCRIPTED_QUESTION = {
+    TeachingApproach.DEFINITION.value: (
+        "In one or two sentences, define {name} and say what problem it solves."
+    ),
+    TeachingApproach.WORKED_EXAMPLE.value: (
+        "Walk through one concrete case of {name}, step by step, and say what "
+        "each step does."
+    ),
+    TeachingApproach.ANALOGY.value: (
+        "Explain {name} with an analogy, then say exactly where the analogy "
+        "breaks down."
+    ),
+    TeachingApproach.CODE.value: (
+        "Write or describe the smallest piece of code that shows {name}, and say "
+        "what it prints."
+    ),
+    TeachingApproach.COUNTER_EXAMPLE.value: (
+        "Describe a case where {name} does not apply, or where the obvious rule "
+        "fails, and say why."
+    ),
+    TeachingApproach.SOCRATIC.value: (
+        "Without repeating the definition: why does {name} exist, and what "
+        "breaks without it?"
+    ),
+}
+
+
 class ScriptedTutor:
-    """Deterministic lesson text. No network, no key."""
+    """Deterministic teaching text. No network, no key.
+
+    It does not invent a worked example or a code listing, because it has none:
+    it puts the concept record into the shape of the chosen approach and tells
+    the learner what to do in that shape. The approach itself is real - the
+    policy chose it, and the question that follows is written for it.
+    """
 
     backend = "scripted"
 
-    def explain(
-        self, *, concept: Concept, mastery: Optional[MasteryState] = None
-    ) -> Lesson:
+    def stream_explain(
+        self,
+        *,
+        concept: Concept,
+        mastery: Optional[MasteryState] = None,
+        approach: str = TeachingApproach.DEFINITION.value,
+        depth: int = 1,
+        learner_brief: str = "",
+    ) -> ExplanationStream:
+        body = self.render(concept=concept, mastery=mastery, approach=approach, depth=depth)
+        return ExplanationStream(tokens=iter(_words(body)), source=self.backend)
+
+    def render(
+        self,
+        *,
+        concept: Concept,
+        mastery: Optional[MasteryState] = None,
+        approach: str = TeachingApproach.DEFINITION.value,
+        depth: int = 1,
+    ) -> str:
+        shape = _SCRIPTED_SHAPE.get(approach, _SCRIPTED_SHAPE[TeachingApproach.DEFINITION.value])
         band = mastery.band if mastery else MasteryBand.UNSEEN
-        score = f"{mastery.score:.2f}" if mastery else "no estimate yet"
-        body = (
-            f"{concept.name}\n\n"
-            f"{concept.description}\n\n"
-            f"Where you are: {band.value} (mastery {score}).\n"
-            f"{_STUDY_HINT[band]}\n\n"
-            "This lesson came from the scripted tutor, which renders what the "
-            "concept record already says. Set GROQ_API_KEY for a written explanation."
+        score = f"mastery {mastery.score:.2f}" if mastery else "no estimate yet"
+        parts = [
+            f"{concept.name}\n\n",
+            shape.format(description=concept.description, name=concept.name),
+        ]
+        if depth >= 4:
+            parts.append(_SCRIPTED_EDGE.format(depth=depth, name=concept.name))
+        parts.append(
+            f"\n\nWhere you are: {band.value} ({score}). {_STUDY_HINT[band]}"
         )
-        return Lesson(concept_slug=concept.slug, title=concept.name, body=body, source=self.backend)
+        parts.append(
+            "\n\nScripted tutor: this is your concept record in the shape of a "
+            "lesson. With a model key it writes the lesson instead."
+        )
+        return "".join(parts)
+
+    def check_question(
+        self,
+        *,
+        concept: Concept,
+        mastery: Optional[MasteryState] = None,
+        approach: str = TeachingApproach.DEFINITION.value,
+        depth: int = 1,
+        explanation: str = "",
+    ) -> CheckQuestion:
+        template = _SCRIPTED_QUESTION.get(
+            approach, _SCRIPTED_QUESTION[TeachingApproach.DEFINITION.value]
+        )
+        return CheckQuestion(
+            prompt=template.format(name=concept.name),
+            expected=_without_phase(concept.description),
+            difficulty=max(1, min(5, depth)),
+            source=self.backend,
+        )
+
+    def explain(
+        self,
+        *,
+        concept: Concept,
+        mastery: Optional[MasteryState] = None,
+        approach: str = TeachingApproach.DEFINITION.value,
+        depth: int = 1,
+    ) -> Lesson:
+        body = self.render(concept=concept, mastery=mastery, approach=approach, depth=depth)
+        return Lesson(
+            concept_slug=concept.slug,
+            title=concept.name,
+            body=body,
+            source=self.backend,
+            approach=approach,
+            depth=depth,
+        )
+
+
+# -- the model tutor --------------------------------------------------------
 
 
 class GroqTutor:
     backend = "groq"
 
-    def __init__(self, api_key: str, model: str, *, timeout: float = 20.0) -> None:
+    def __init__(self, api_key: str, model: str, *, timeout: float = 30.0) -> None:
         if not api_key:
             raise ValueError("GroqTutor needs an API key")
         self.api_key = api_key
         self.model = model
         self.timeout = timeout
 
-    def explain(
-        self, *, concept: Concept, mastery: Optional[MasteryState] = None
-    ) -> Lesson:
+    def _explain_prompt(
+        self,
+        *,
+        concept: Concept,
+        mastery: Optional[MasteryState],
+        approach: str,
+        depth: int,
+        learner_brief: str,
+    ) -> str:
+        spec = BY_CODE.get(approach)
         band = mastery.band if mastery else MasteryBand.UNSEEN
-        prompt = (
-            "You are a programming tutor for a computer-science undergraduate. "
-            "Explain the concept in under 200 words, with one worked example. "
-            "Do not invent statistics.\n\n"
+        score = f"{mastery.score:.2f}" if mastery else "no estimate yet"
+        return (
+            "You are a programming tutor for a computer-science undergraduate in "
+            "India preparing for placement interviews. Teach the concept below "
+            "using exactly one teaching shape, because this learner's record "
+            "says that shape works for them.\n\n"
             f"Concept: {concept.name}\n"
-            f"Description: {concept.description}\n"
-            f"Learner's current band: {band.value}\n"
-            f"Study guidance to respect: {_STUDY_HINT[band]}"
+            f"Curriculum note: {concept.description}\n"
+            f"Teaching shape to use: {spec.name if spec else approach} - "
+            f"{spec.instruction if spec else ''}\n"
+            f"Depth: {depth} of 5 - {DEPTH_TEXT.get(depth, 'as deep as it goes')}.\n"
+            f"Learner's band on this concept: {band.value} (mastery {score}).\n"
+            f"Study guidance to respect: {_STUDY_HINT[band]}\n"
+            + (f"What you know about this learner: {learner_brief}\n" if learner_brief else "")
+            + "\nRules: plain prose, no markdown headings, no bullet lists, under "
+            "220 words, one concrete example, do not invent statistics or "
+            "citations. End with one sentence the learner can act on."
+        )
+
+    def stream_explain(
+        self,
+        *,
+        concept: Concept,
+        mastery: Optional[MasteryState] = None,
+        approach: str = TeachingApproach.DEFINITION.value,
+        depth: int = 1,
+        learner_brief: str = "",
+    ) -> ExplanationStream:
+        prompt = self._explain_prompt(
+            concept=concept,
+            mastery=mastery,
+            approach=approach,
+            depth=depth,
+            learner_brief=learner_brief,
+        )
+        try:
+            client = httpx.Client(timeout=self.timeout)
+            context = client.stream(
+                "POST",
+                GROQ_URL,
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                json={
+                    "model": self.model,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.5,
+                    "stream": True,
+                },
+            )
+            response = context.__enter__()
+            if response.status_code >= 400:
+                response.read()
+                context.__exit__(None, None, None)
+                client.close()
+                raise RuntimeError(f"groq returned {response.status_code}")
+        except Exception:  # no key, network, quota: degrade, do not lie
+            fallback = ScriptedTutor().stream_explain(
+                concept=concept, mastery=mastery, approach=approach, depth=depth
+            )
+            return ExplanationStream(tokens=fallback.tokens, source=fallback.source)
+
+        def tokens() -> Iterator[str]:
+            try:
+                for raw in response.iter_lines():
+                    line = raw.decode() if isinstance(raw, bytes) else raw
+                    if not line or not line.startswith("data: "):
+                        continue
+                    data = line[len("data: "):].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        payload = json.loads(data)
+                    except ValueError:
+                        continue
+                    delta = (
+                        payload.get("choices", [{}])[0].get("delta", {}).get("content")
+                    )
+                    if delta:
+                        yield delta
+            except Exception:  # the stream died mid-sentence; keep what arrived
+                return
+            finally:
+                context.__exit__(None, None, None)
+                client.close()
+
+        return ExplanationStream(tokens=tokens(), source=self.backend)
+
+    def check_question(
+        self,
+        *,
+        concept: Concept,
+        mastery: Optional[MasteryState] = None,
+        approach: str = TeachingApproach.DEFINITION.value,
+        depth: int = 1,
+        explanation: str = "",
+    ) -> CheckQuestion:
+        spec = BY_CODE.get(approach)
+        prompt = (
+            "Write one check question about the concept below, for a learner who "
+            "has just been taught it in a specific shape. The question must test "
+            "the concept the way it was taught, not ask for a definition "
+            "regardless.\n\n"
+            f"Concept: {concept.name}\n"
+            f"Curriculum note: {concept.description}\n"
+            f"Taught as: {spec.name if spec else approach}\n"
+            f"The lesson the learner just read:\n{explanation[:1500]}\n\n"
+            'Reply with JSON only: {"question": "...", "reference_answer": "...", '
+            '"difficulty": 1-5}. The question is addressed to the learner, the '
+            "reference answer is what a good answer must contain, and difficulty "
+            "is how hard the question is, not how hard the concept is."
         )
         try:
             with httpx.Client(timeout=self.timeout) as client:
@@ -87,13 +385,184 @@ class GroqTutor:
                         "model": self.model,
                         "messages": [{"role": "user", "content": prompt}],
                         "temperature": 0.4,
+                        "response_format": {"type": "json_object"},
                     },
                 )
                 response.raise_for_status()
-                text = response.json()["choices"][0]["message"]["content"].strip()
-        except Exception:  # network, quota, malformed response: degrade, do not lie
-            return ScriptedTutor().explain(concept=concept, mastery=mastery)
-        return Lesson(concept_slug=concept.slug, title=concept.name, body=text, source=self.backend)
+                payload = json.loads(response.json()["choices"][0]["message"]["content"])
+            question = str(payload.get("question", "")).strip()
+            expected = str(payload.get("reference_answer", "")).strip()
+            difficulty = int(payload.get("difficulty", depth) or depth)
+            if not question or not expected:
+                raise ValueError("the model returned an incomplete question")
+            return CheckQuestion(
+                prompt=question,
+                expected=expected,
+                difficulty=max(1, min(5, difficulty)),
+                source=self.backend,
+            )
+        except Exception:  # degrade to the scripted question
+            return ScriptedTutor().check_question(
+                concept=concept,
+                mastery=mastery,
+                approach=approach,
+                depth=depth,
+                explanation=explanation,
+            )
+
+    def explain(
+        self,
+        *,
+        concept: Concept,
+        mastery: Optional[MasteryState] = None,
+        approach: str = TeachingApproach.DEFINITION.value,
+        depth: int = 1,
+    ) -> Lesson:
+        stream = self.stream_explain(
+            concept=concept, mastery=mastery, approach=approach, depth=depth
+        )
+        body = "".join(stream.tokens).strip()
+        return Lesson(
+            concept_slug=concept.slug,
+            title=concept.name,
+            body=body,
+            source=stream.source,
+            approach=approach,
+            depth=depth,
+        )
+
+
+# -- grading ----------------------------------------------------------------
+
+_STOPWORDS = {
+    "the", "and", "for", "that", "this", "with", "from", "are", "was", "were",
+    "you", "your", "its", "into", "than", "then", "when", "what",
+    "which", "have", "has", "had", "not", "but", "can", "will", "would",
+    "should", "about", "there", "their", "they", "them", "some", "any", "all",
+    "one", "two", "how", "why", "does", "did", "doing", "use", "used", "using",
+}
+
+
+def _content_tokens(text: str) -> set[str]:
+    words = re.findall(r"[a-z0-9_]+", (text or "").lower())
+    return {word for word in words if len(word) > 2 and word not in _STOPWORDS}
+
+
+def _stem(word: str) -> str:
+    """A crude stem: the first five letters. mutable/mutability meet here."""
+    return word[:5] if len(word) >= 5 else word
+
+
+class ScriptedGrader:
+    """Grades by how much of the reference answer the answer actually covers.
+
+    Lexical, not semantic: it rewards the ideas in the reference answer being
+    present and says which ones are missing. A word counts as covered when its
+    first five letters match, so "stateless" covers "statelessness". It cannot
+    tell a right answer phrased in unexpected words from a wrong one, which is
+    exactly the gap a model adapter closes.
+    """
+
+    backend = "scripted"
+
+    def grade(
+        self, *, concept: Concept, question: str, expected: str, answer: str
+    ) -> Grade:
+        answer_tokens = _content_tokens(answer)
+        expected_tokens = _content_tokens(expected) or _content_tokens(concept.name)
+        if not answer_tokens:
+            return Grade(
+                score=0.0,
+                outcome=Outcome.INCORRECT,
+                feedback=(
+                    "Nothing to grade: the answer was empty. Say what you think "
+                    "in your own words, even if you are unsure."
+                ),
+                graded_by=self.backend,
+            )
+
+        answer_stems = {_stem(word) for word in answer_tokens}
+        covered = {word for word in expected_tokens if _stem(word) in answer_stems}
+        missing = expected_tokens - covered
+        ratio = len(covered) / max(1, len(expected_tokens))
+        # A little credit for a substantive answer that paraphrases the
+        # reference instead of reusing its words.
+        score = min(1.0, round(ratio * 1.15, 3))
+        if len(_content_tokens(answer)) < 3:
+            score = min(score, 0.2)
+
+        covered_text = (
+            "Covered: " + ", ".join(sorted(covered)) + "."
+            if covered
+            else "None of the reference ideas came through."
+        )
+        missing_text = (
+            " Still missing: " + ", ".join(sorted(missing)) + "." if missing else ""
+        )
+        return Grade(
+            score=score,
+            outcome=outcome_for_grade(score),
+            feedback=covered_text + missing_text,
+            graded_by=self.backend,
+        )
+
+
+class GroqGrader:
+    """Asks the model how good the answer is, and why."""
+
+    backend = "model"
+
+    def __init__(self, api_key: str, model: str, *, timeout: float = 25.0) -> None:
+        if not api_key:
+            raise ValueError("GroqGrader needs an API key")
+        self.api_key = api_key
+        self.model = model
+        self.timeout = timeout
+
+    def grade(
+        self, *, concept: Concept, question: str, expected: str, answer: str
+    ) -> Grade:
+        prompt = (
+            "You are grading one answer in a programming tutorial. Be strict but "
+            "fair: an answer that shows the right idea in different words is "
+            "correct, an answer that only restates the question is not.\n\n"
+            f"Concept: {concept.name}\n"
+            f"Question asked: {question}\n"
+            f"What a good answer contains: {expected}\n"
+            f"The learner answered: {answer}\n\n"
+            'Reply with JSON only: {"score": 0.0-1.0, "feedback": "two sentences, '
+            'the second saying what to fix"}. 0.75 and above means correct, 0.40 '
+            "to 0.75 partial, below 0.40 incorrect."
+        )
+        try:
+            with httpx.Client(timeout=self.timeout) as client:
+                response = client.post(
+                    GROQ_URL,
+                    headers={"Authorization": f"Bearer {self.api_key}"},
+                    json={
+                        "model": self.model,
+                        "messages": [{"role": "user", "content": prompt}],
+                        "temperature": 0.0,
+                        "response_format": {"type": "json_object"},
+                    },
+                )
+                response.raise_for_status()
+                payload = json.loads(response.json()["choices"][0]["message"]["content"])
+            score = max(0.0, min(1.0, float(payload.get("score", 0.0))))
+            feedback = str(payload.get("feedback", "")).strip()
+            return Grade(
+                score=round(score, 3),
+                outcome=outcome_for_grade(score),
+                feedback=feedback,
+                graded_by=self.backend,
+            )
+        except Exception:  # degrade to the scripted grader, and say so
+            return ScriptedGrader().grade(
+                concept=concept, question=question, expected=expected, answer=answer
+            )
+
+
+# -- roadmap drafting -------------------------------------------------------
 
 
 class ScriptedRoadmapPlanner:
@@ -116,7 +585,7 @@ class ScriptedRoadmapPlanner:
 
         by_phase: dict[str, list[str]] = {"foundational": [], "intermediate": [], "advanced": []}
         for concept in chosen:
-            by_phase[_phase_of(concept)].append(concept.slug)
+            by_phase[phase_of(concept)].append(concept.slug)
 
         drafts: list[MilestoneDraft] = []
         for phase, slugs in by_phase.items():
@@ -181,26 +650,6 @@ class GroqRoadmapPlanner:
         except Exception:  # degrade to the deterministic planner
             pass
         return ScriptedRoadmapPlanner().draft(statement=statement, catalog=catalog)
-
-
-def _phase_of(concept: Concept) -> str:
-    """The seed catalog encodes phase in the description prefix; keep it simple."""
-    for phase in PHASE_ORDER:
-        if concept.description.lower().startswith(phase):
-            return phase
-    return "foundational"
-
-
-def build_tutor(backend: str, *, api_key: str = "", model: str = "") -> TutorPort:
-    if backend == "groq" and api_key:
-        return GroqTutor(api_key, model or "llama-3.3-70b-versatile")
-    return ScriptedTutor()
-
-
-def build_roadmap_planner(backend: str, *, api_key: str = "", model: str = "") -> RoadmapPlannerPort:
-    if backend == "groq" and api_key:
-        return GroqRoadmapPlanner(api_key, model or "llama-3.3-70b-versatile")
-    return ScriptedRoadmapPlanner()
 
 
 # -- demos -----------------------------------------------------------------
@@ -345,9 +794,30 @@ def _strip_code_fence(text: str) -> str:
     return "\n".join(body).strip()
 
 
+# -- builders ---------------------------------------------------------------
+
+
+def build_tutor(backend: str, *, api_key: str = "", model: str = "") -> TutorPort:
+    if backend == "groq" and api_key:
+        return GroqTutor(api_key, model or DEFAULT_GROQ_MODEL)
+    return ScriptedTutor()
+
+
+def build_grader(backend: str, *, api_key: str = "", model: str = "") -> GraderPort:
+    if backend == "groq" and api_key:
+        return GroqGrader(api_key, model or DEFAULT_GROQ_MODEL)
+    return ScriptedGrader()
+
+
+def build_roadmap_planner(backend: str, *, api_key: str = "", model: str = "") -> RoadmapPlannerPort:
+    if backend == "groq" and api_key:
+        return GroqRoadmapPlanner(api_key, model or DEFAULT_GROQ_MODEL)
+    return ScriptedRoadmapPlanner()
+
+
 def build_demo_renderer(
     backend: str, *, api_key: str = "", model: str = ""
 ) -> DemoPort:
     if backend == "groq" and api_key:
-        return GroqDemoRenderer(api_key, model or "llama-3.3-70b-versatile")
+        return GroqDemoRenderer(api_key, model or DEFAULT_GROQ_MODEL)
     return ScriptedDemoRenderer()

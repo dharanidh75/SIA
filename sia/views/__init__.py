@@ -1,6 +1,7 @@
 """Views: the API's request and response contracts, and the presenters that build them."""
 
 from sia.views.presenters import (
+    ApproachOut,
     AttemptOut,
     ConceptOut,
     DecisionOut,
@@ -13,6 +14,8 @@ from sia.views.presenters import (
     ProgressOut,
     RoadmapOut,
     SessionOut,
+    TeachingChoiceOut,
+    TeachingPolicyOut,
     TurnOut,
     concept_view,
     decision_view,
@@ -21,6 +24,7 @@ from sia.views.presenters import (
     lesson_view,
     progress_view,
     roadmap_view,
+    teaching_view,
 )
 from sia.views.schemas import (
     CreateGoalRequest,
@@ -32,10 +36,12 @@ from sia.views.schemas import (
 )
 
 __all__ = [
-    "AttemptOut", "ConceptOut", "DecisionOut", "GoalOut", "HealthOut", "ItemOut",
-    "LearnerOut", "LessonOut", "MilestoneOut", "ProgressOut", "RoadmapOut",
-    "SessionOut", "TurnOut", "concept_view", "decision_view",
-    "health_view", "learner_view", "lesson_view", "progress_view", "roadmap_view",
+    "ApproachOut", "AttemptOut", "ConceptOut", "DecisionOut", "GoalOut",
+    "HealthOut", "ItemOut", "LearnerOut", "LessonOut", "MilestoneOut",
+    "ProgressOut", "RoadmapOut", "SessionOut", "TeachingChoiceOut",
+    "TeachingPolicyOut", "TurnOut", "concept_view", "decision_view",
+    "health_view", "learner_view", "lesson_view", "progress_view",
+    "roadmap_view", "teaching_view",
     "CreateGoalRequest", "CreateLearnerRequest", "ExplainRequest",
     "StartSessionRequest", "SubmitAttemptRequest", "TurnRequest",
 ]

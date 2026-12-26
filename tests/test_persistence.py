@@ -54,4 +54,5 @@ def test_seeding_twice_does_not_duplicate_the_curriculum(settings):
         second = client.get("/health").json()
 
     assert first["concepts"] == second["concepts"] == 9
-    assert first["practice_items"] == second["practice_items"] == 26
+    assert first["approaches"] == second["approaches"] == 6
+    assert first["practice_items"] == second["practice_items"] == 0
