@@ -13,6 +13,7 @@ session, because a streaming response outlives the request that started it.
 from __future__ import annotations
 
 import json
+import logging
 import re
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -46,6 +47,8 @@ _WORD = re.compile(r"\s*\S+\s*")
 
 def _sse(token: str) -> str:
     """One SSE event. Newlines travel escaped so every event stays on one line."""
+    if token.startswith("[META]"):
+        token = " " + token
     return "data: " + token.replace("\r", "").replace("\n", "\\n") + "\n\n"
 
 
@@ -76,7 +79,9 @@ def roadmap(
     repos: Repositories = Depends(get_repos),
     services: Services = Depends(get_services),
 ) -> RoadmapCard:
-    return roadmap_card(services.companion.roadmap_payload(repos, session_id=session_id))
+    return roadmap_card(
+        services.companion.roadmap_payload(repos, session_id=session_id)
+    )
 
 
 @router.post("/roadmap/advance", response_model=ActionCard)
@@ -94,7 +99,9 @@ def complete_day(
     repos: Repositories = Depends(get_repos),
     services: Services = Depends(get_services),
 ) -> ActionCard:
-    return ActionCard(**services.companion.complete_day(repos, session_id=body.session_id))
+    return ActionCard(
+        **services.companion.complete_day(repos, session_id=body.session_id)
+    )
 
 
 @router.post("/attempt", response_model=AnswerCard)
@@ -152,7 +159,9 @@ def generate_demo(
         repos, session_id=body.session_id, concept_slug=body.concept
     )
     if payload is None:
-        return DemoEnvelope(generated_code=None, message="Nothing on this roadmap to demo yet.")
+        return DemoEnvelope(
+            generated_code=None, message="Nothing on this roadmap to demo yet."
+        )
     return DemoEnvelope(
         generated_code=payload, message=f"Demo of {payload['title']} is ready."
     )
@@ -183,9 +192,16 @@ def chat_stream(
                 yield _sse(token)
             finished = turn.finish("".join(written))
             repos.commit()
-        except Exception as exc:  # the reply died mid-sentence: say so, do not hang
+        except Exception as exc:
+            logging.getLogger(__name__).warning(
+                "lesson_interrupted error=%s", type(exc).__name__
+            )
             repos.rollback()
-            yield "data: [META]" + json.dumps({"error": str(exc)}) + "\n\n"
+            yield (
+                "data: [META]"
+                + json.dumps({"error": "Lesson interrupted. Please retry."})
+                + "\n\n"
+            )
             return
         finally:
             session.close()

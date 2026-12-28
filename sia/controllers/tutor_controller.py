@@ -89,7 +89,9 @@ def teaching_policy(
     if concept_slug:
         concept = repos.concepts.get_by_slug(concept_slug)
         if concept is None:
-            raise HTTPException(status_code=404, detail=f"concept {concept_slug} not found")
+            raise HTTPException(
+                status_code=404, detail=f"concept {concept_slug} not found"
+            )
     return teaching_view(
         services.tutoring.policy_view(repos, learner_id=learner_id, concept=concept)
     )
@@ -100,7 +102,6 @@ def health(
     repos: Repositories = Depends(get_repos), services: Services = Depends(get_services)
 ) -> HealthOut:
     from sia import __version__
-    from sia.config import sqlite_path
 
     concepts = repos.concepts.all()
     return health_view(
@@ -108,11 +109,9 @@ def health(
         tutor=services.tutor.backend,
         grader=services.grader.backend,
         roadmap_planner=services.roadmap_planner.backend,
-        database=sqlite_path(repos.session.get_bind().url.render_as_string(hide_password=False)),
+        database="sqlite",
         concepts=len(concepts),
-        practice_items=sum(
-            len(repos.items.items_for_concept(concept.id)) for concept in concepts
-        ),
+        practice_items=repos.items.count(),
         approaches=repos.approaches.count(),
         explanations=repos.explanations.count(),
     )

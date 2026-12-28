@@ -7,11 +7,11 @@ mounts the controllers.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -71,7 +71,9 @@ def build_services(settings: Settings) -> Services:
         settings.tutor_backend, api_key=settings.groq_api_key, model=settings.groq_model
     )
     grader = build_grader(
-        settings.grader_backend, api_key=settings.groq_api_key, model=settings.groq_model
+        settings.grader_backend,
+        api_key=settings.groq_api_key,
+        model=settings.groq_model,
     )
     policy = TeachingPolicy()
     news = build_news(settings.news_backend, timeout=settings.news_timeout)
@@ -152,9 +154,19 @@ def create_app(
         allow_headers=["*"],
     )
 
+    @app.exception_handler(RequestValidationError)
+    def invalid_input(_request: Request, exc: RequestValidationError) -> JSONResponse:
+        errors = [
+            {"loc": e["loc"], "type": e["type"], "msg": "Invalid field"}
+            for e in exc.errors()
+        ]
+        return JSONResponse(status_code=422, content={"detail": errors})
+
     @app.exception_handler(LookupError)
     def _not_found(_request: Request, exc: LookupError) -> JSONResponse:
-        return JSONResponse(status_code=404, content={"detail": str(exc)})
+        return JSONResponse(
+            status_code=404, content={"detail": "Requested resource unavailable"}
+        )
 
     for router in (
         learner_router,

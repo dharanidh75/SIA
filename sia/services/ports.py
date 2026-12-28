@@ -30,8 +30,8 @@ class Lesson:
     concept_slug: str
     title: str
     body: str
-    source: str            # "scripted" or "groq"
-    approach: str = ""     # approach code, from the teaching catalog
+    source: str  # "scripted" or "groq"
+    approach: str = ""  # approach code, from the teaching catalog
     depth: int = 1
 
 
@@ -128,6 +128,7 @@ class Demo:
     component_type: str  # "html"
     code: str
     source: str  # "scripted" or "groq"
+    card: Optional[dict[str, str]] = None
 
 
 @dataclass(frozen=True)
@@ -161,5 +162,7 @@ class DemoPort(Protocol):
 class NewsPort(Protocol):
     backend: str
 
-    def digest(self, *, concepts: Sequence[Concept]) -> NewsDigest:  # pragma: no cover - protocol
+    def digest(
+        self, *, concepts: Sequence[Concept]
+    ) -> NewsDigest:  # pragma: no cover - protocol
         ...

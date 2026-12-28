@@ -74,13 +74,15 @@ class LearningService:
             roadmap_concept_ids=concept_ids,
             mastery=repos.mastery.get_map(learner_id),
             cards=repos.reviews.get_map(learner_id),
-            items_by_concept=repos.items.grouped_for_concepts(concept_ids),
+            items_by_concept=repos.items.grouped_for_concepts(concept_ids, learner_id),
             prerequisites=repos.concepts.prerequisites(),
             attempt_counts=repos.items.attempt_counts(learner_id),
             now=now,
         )
 
-    def due_concept_ids(self, repos: Repositories, *, learner_id: str, now: datetime) -> list[str]:
+    def due_concept_ids(
+        self, repos: Repositories, *, learner_id: str, now: datetime
+    ) -> list[str]:
         return sorted(
             concept_id
             for concept_id, card in repos.reviews.get_map(learner_id).items()
@@ -132,7 +134,9 @@ class LearningService:
         state = repos.mastery.get(learner_id, concept.id) or MasteryState(
             learner_id=learner_id, concept_id=concept.id
         )
-        state.apply(outcome=outcome, difficulty=item.difficulty, at=at, model=self.mastery_model)
+        state.apply(
+            outcome=outcome, difficulty=item.difficulty, at=at, model=self.mastery_model
+        )
         repos.mastery.save(state)
 
         card = repos.reviews.get_map(learner_id).get(concept.id) or ReviewCard(
@@ -177,7 +181,9 @@ class RoadmapService:
             status=RoadmapStatus.DRAFT.value,
         )
         for position, draft in enumerate(drafts, start=1):
-            concept_ids = [by_slug[slug] for slug in draft.concept_slugs if slug in by_slug]
+            concept_ids = [
+                by_slug[slug] for slug in draft.concept_slugs if slug in by_slug
+            ]
             if not concept_ids:
                 continue
             roadmap.milestones.append(
@@ -186,7 +192,9 @@ class RoadmapService:
                     roadmap_id=roadmap.id,
                     title=draft.title,
                     description=draft.description,
-                    phase=draft.phase if draft.phase in VALID_PHASES else Phase.FOUNDATIONAL.value,
+                    phase=draft.phase
+                    if draft.phase in VALID_PHASES
+                    else Phase.FOUNDATIONAL.value,
                     position=position,
                     concept_ids=concept_ids,
                 )

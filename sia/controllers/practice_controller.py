@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from sia.controllers.deps import Services, active_roadmap, get_repos, get_services, require_learner
+from sia.controllers.deps import (
+    Services,
+    active_roadmap,
+    get_repos,
+    get_services,
+    require_learner,
+)
 from sia.models.repositories import Repositories
 from sia.models.value_objects import OUTCOME_SCORE, Outcome, utcnow
 from sia.services.teaching import approach_name
@@ -36,7 +42,9 @@ def next_item(
         repos, learner_id=learner_id, roadmap=roadmap, now=utcnow()
     )
     if decision is None:
-        raise HTTPException(status_code=404, detail="this roadmap has no concepts to serve")
+        raise HTTPException(
+            status_code=404, detail="this roadmap has no concepts to serve"
+        )
     if decision.item is None:
         item = services.tutoring.ensure_item(
             repos,
@@ -49,7 +57,9 @@ def next_item(
     return decision_view(decision, approach=approach, depth=depth)
 
 
-@router.post("/api/learners/{learner_id}/attempts", response_model=AttemptOut, status_code=201)
+@router.post(
+    "/api/learners/{learner_id}/attempts", response_model=AttemptOut, status_code=201
+)
 def submit_attempt(
     learner_id: str,
     body: SubmitAttemptRequest,
@@ -58,9 +68,11 @@ def submit_attempt(
 ) -> AttemptOut:
     """Record an answer: graded from the text, or overridden with an outcome."""
     require_learner(repos, learner_id)
-    item = repos.items.get(body.practice_item_id)
+    item = repos.items.get(body.practice_item_id, learner_id)
     if item is None:
-        raise HTTPException(status_code=404, detail=f"practice item {body.practice_item_id} not found")
+        raise HTTPException(
+            status_code=404, detail=f"practice item {body.practice_item_id} not found"
+        )
     concept = repos.concepts.get(item.concept_id)
     if concept is None:
         raise HTTPException(status_code=409, detail="the practice item has no concept")
@@ -71,7 +83,9 @@ def submit_attempt(
         grade = OUTCOME_SCORE[outcome]
         graded_by, feedback = "self", ""
     elif body.response.strip():
-        judged = services.tutoring.grade(concept=concept, item=item, answer=body.response)
+        judged = services.tutoring.grade(
+            concept=concept, item=item, answer=body.response
+        )
         outcome, grade = judged.outcome, judged.score
         graded_by, feedback = judged.graded_by, judged.feedback
     else:

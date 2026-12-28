@@ -15,7 +15,8 @@ Two things are learned, and they are separate:
 `backend/`, and the React app as it was). Nothing in `main` was touched.
 
 - The problem this build answers, and how success is measured: [PROBLEM_STATEMENT.md](PROBLEM_STATEMENT.md)
-- 116 tests, no network and no API key required: `pytest`
+- Offline checks: `python -m pytest` and `cd frontend && node --test tests/*.mjs`
+- [Milestones and verification](ROADMAP.md) · [Engineering rules](ENGINEERING_RULES.md)
 - Python 3.10+, FastAPI, SQLAlchemy 2, SQLite, React 19
 
 ---
@@ -36,7 +37,7 @@ is not, in one specific way: **nothing it does depends on what the learner did.*
 | Session state in a module-level dict (`_session_states`), "replace with Redis" | every fact in the database; a second process sees the same state |
 | `milestones.news_tags` and `current_tech_stack` as comma-separated strings (1NF break) | `concepts` + `milestone_concepts` junction table |
 | `on delete cascade` declared but SQLite foreign keys never enabled | `PRAGMA foreign_keys = ON` on every connection, tested |
-| No tests, no migrations, no README, committed `.db` file | 116 tests, forward migrations, this README |
+| No tests, no migrations, no README, committed `.db` file | Automated tests, forward migrations, this README |
 
 ## 2. How the loop works
 
@@ -56,8 +57,7 @@ is not, in one specific way: **nothing it does depends on what the learner did.*
 Four rules, all deterministic where they can be, all in `sia/services/`:
 
 **1. Mastery** (`mastery.py`). An evidence-weighted moving average. Learning rate
-`1/(n+2)`, so the first answer moves the estimate by 0.50 and the twentieth by
-0.045. The step is multiplied by item difficulty. Clamped to `[0, 1]`, rounded to
+`max(0.08, 1/(n+2))` before difficulty weighting, where `n` is the number of prior attempts. The step is multiplied by item difficulty. Clamped to `[0, 1]`, rounded to
 4 decimals so the value returned is the value stored.
 
 **2. Scheduling** (`scheduling.py`). Interval `= 1 day × 2^(4 × mastery)`, capped
@@ -79,6 +79,12 @@ go to the approach with fewer attempts, which is what makes it explore. Depth
 So a learner who misses a definition gets a worked example next time, and one
 who keeps missing worked examples gets the analogy or the code. That is the
 whole claim, and it is visible in the sidebar.
+
+## M1 workspace contract
+
+Chat streams one final metadata event. A demo turn includes a validated `study-card.v1` payload with plain text example, question and answer. The client renders only registered types as React elements. The legacy demo endpoints also return escaped HTML with a native answer disclosure. The browser never evaluates generated scripts. A full component planner and interactive simulations are future milestones.
+
+Production builds default to the same API origin. Set `VITE_API_BASE` before building for separate hosts. New default browser sessions get separate learner records. Existing session IDs still resume their original records. Session IDs and named handles are not authentication. Keep this build local with synthetic data until M2.
 
 ## 3. Quickstart
 
@@ -205,7 +211,7 @@ sia/
 │   ├── entities.py      behaviour on the object that owns the data
 │   ├── value_objects.py enums, bands, grade thresholds, ids, the clock
 │   ├── orm.py           one class per table, no logic
-│   └── repositories.py  the only place that runs SQL
+│   └── repositories.py  request-scoped unit of work across the domain repositories
 ├── views/          # V — what a client sees
 │   ├── schemas.py       inbound request contracts
 │   └── presenters.py    outbound contracts and the functions that build them
@@ -214,7 +220,7 @@ sia/
 │   ├── deps.py          one transaction per request, commit or roll back
 │   ├── *_controller.py  learners, roadmaps, practice, progress, tutor
 │   └── ui_controller.py the paths the React app calls, including the token stream
-├── services/       # the policy, free of HTTP and SQL
+├── services/       # application policies and external service adapters
 │   ├── mastery.py       the mastery model
 │   ├── scheduling.py    review intervals
 │   ├── planner.py       next-concept selection
@@ -222,7 +228,9 @@ sia/
 │   ├── tutoring.py      choose → stream → question → grade, in that order
 │   ├── application.py   record_attempt, draft roadmap
 │   ├── ports.py         TutorPort, GraderPort, RoadmapPlannerPort, DemoPort
-│   ├── llm.py           scripted and Groq adapters for all four ports
+│   ├── llm.py           adapter factories and compatible imports
+│   ├── prompts.py       versioned instructions for all four model tasks
+│   ├── provider_outputs.py  strict question, grade, plan and study card schemas
 │   ├── news.py          Hacker News, or an offline adapter that says so
 │   ├── companion.py     the browser app's use cases, composed from the above
 │   └── orchestrator.py  intent routing; LangGraph optional
@@ -275,7 +283,7 @@ The two tables the teaching policy adds:
 ## 9. Tests
 
 ```bash
-pytest        # 116 passed in ~7s, no network, no API key
+pytest        # offline tests with synthetic data
 ```
 
 | File | What it pins down |

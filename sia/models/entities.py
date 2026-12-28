@@ -10,10 +10,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Optional
+from typing import Optional
 
 from sia.models.value_objects import (
-    GoalStatus,
     MasteryBand,
     Outcome,
     RoadmapStatus,
@@ -21,9 +20,7 @@ from sia.models.value_objects import (
     band_for,
 )
 
-if TYPE_CHECKING:  # pragma: no cover - typing only
-    from sia.services.mastery import MasteryModel
-    from sia.services.scheduling import ReviewScheduler
+from .policies import MasteryModel, ReviewScheduler
 
 
 @dataclass(frozen=True)
@@ -250,8 +247,16 @@ class Turn:
     created_at: datetime
 
     @classmethod
-    def of(cls, session_id: str, role: TurnRole, content: str, at: datetime, new_id: str) -> "Turn":
+    def of(
+        cls, session_id: str, role: TurnRole, content: str, at: datetime, new_id: str
+    ) -> "Turn":
         text = content.strip()
         if not text:
             raise ValueError("a turn needs content")
-        return cls(id=new_id, session_id=session_id, role=role.value, content=text, created_at=at)
+        return cls(
+            id=new_id,
+            session_id=session_id,
+            role=role.value,
+            content=text,
+            created_at=at,
+        )

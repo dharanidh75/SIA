@@ -25,3 +25,6 @@ include = ["sia*"]
 pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "-q"
+
+[tool.setuptools.package-data]
+sia = ["db/migrations/*.sql"]

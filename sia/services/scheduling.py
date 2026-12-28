@@ -17,17 +17,9 @@ mastery says, because recall failure is the strongest evidence available.
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import Protocol
 
+from sia.models.policies import ReviewScheduler as ReviewScheduler
 from sia.models.value_objects import Outcome
-
-
-class ReviewScheduler(Protocol):
-    def next_interval(self, *, mastery: float, outcome: Outcome) -> float:  # pragma: no cover
-        ...
-
-    def due_from(self, at: datetime, interval_days: float) -> datetime:  # pragma: no cover
-        ...
 
 
 class MasteryIntervalScheduler:

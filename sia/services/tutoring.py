@@ -17,11 +17,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Optional, Sequence
+from typing import Optional
 
 from sia.models.entities import Concept, Explanation, MasteryState, PracticeItem
 from sia.models.repositories import Repositories
-from sia.models.value_objects import MasteryBand, TeachingApproach, new_id, utcnow
+from sia.models.value_objects import MasteryBand, new_id, utcnow
 from sia.services.ports import ExplanationStream, Grade, GraderPort, TutorPort
 from sia.services.teaching import (
     ApproachStat,
@@ -48,6 +48,7 @@ class TeachingSession:
 
 @dataclass
 class TeachingResult:
+    question_source: str
     explanation: Explanation
     item: PracticeItem
     choice: TeachingChoice
@@ -175,6 +176,7 @@ class TutoringService:
             )
         )
         return TeachingResult(
+            question_source=question.source,
             explanation=explanation,
             item=item,
             choice=TeachingChoice(
@@ -240,9 +242,7 @@ class TutoringService:
 
     # -- grading -----------------------------------------------------------
 
-    def grade(
-        self, *, concept: Concept, item: PracticeItem, answer: str
-    ) -> Grade:
+    def grade(self, *, concept: Concept, item: PracticeItem, answer: str) -> Grade:
         return self.grader.grade(
             concept=concept,
             question=item.prompt,

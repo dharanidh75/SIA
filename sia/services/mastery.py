@@ -2,9 +2,8 @@
 
 The estimate is an evidence-weighted moving average. Two properties matter:
 
-* The learning rate falls as ``1 / (n + 2)``: the first answer moves the
-  estimate by 0.50, the fifth by 0.14, the twentieth by 0.045. Early answers
-  dominate, later ones refine.
+* The base rate is ``max(0.08, 1 / (n + 2))`` by default, with n previous
+  attempts. Difficulty then adjusts the step.
 * The step is weighted by item difficulty, so a correct answer on a hard item
   is worth more than the same answer on an easy one, and a wrong answer on an
   easy item costs more than a wrong answer on a hard one.
@@ -15,16 +14,8 @@ API returns is exactly the value that was stored.
 
 from __future__ import annotations
 
-from typing import Protocol
-
+from sia.models.policies import MasteryModel as MasteryModel
 from sia.models.value_objects import Outcome
-
-
-class MasteryModel(Protocol):
-    def next_score(
-        self, *, current: float, evidence_count: int, outcome: Outcome, difficulty: int
-    ) -> float:  # pragma: no cover - protocol
-        ...
 
 
 class EwmaMasteryModel:
@@ -44,7 +35,9 @@ class EwmaMasteryModel:
     # easy item is a stronger signal than missing a hard one.
     INCORRECT_STEP = {1: 1.30, 2: 1.20, 3: 1.10, 4: 1.00, 5: 0.90}
 
-    def __init__(self, *, alpha_floor: float = 0.08, alpha_ceiling: float = 0.60) -> None:
+    def __init__(
+        self, *, alpha_floor: float = 0.08, alpha_ceiling: float = 0.60
+    ) -> None:
         if not 0 < alpha_floor <= alpha_ceiling <= 1:
             raise ValueError("need 0 < alpha_floor <= alpha_ceiling <= 1")
         self.alpha_floor = alpha_floor

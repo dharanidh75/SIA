@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -15,31 +15,36 @@ DEFAULT_PREREQUISITE_THRESHOLD = 0.60
 DEFAULT_MASTERY_THRESHOLD = 0.80
 
 
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
+
+
 @dataclass(frozen=True)
 class Settings:
-    database_url: str = "sqlite:///./sia.db"
-    tutor_backend: str = "scripted"      # "scripted" | "groq"
-    grader_backend: str = "scripted"     # "scripted" | "groq" (reports as "model")
-    groq_api_key: str = ""
+    database_url: str = field(default="sqlite:///./sia.db", repr=False)
+    tutor_backend: str = "scripted"  # "scripted" | "groq"
+    grader_backend: str = "scripted"  # "scripted" | "groq" (reports as "model")
+    groq_api_key: str = field(default="", repr=False)
     # Groq retires models; this is the default, not a promise. The adapter
     # falls back to the scripted tutor when the model is gone, and the lesson's
     # `source` field says which one answered. GROQ_MODEL overrides it.
-    groq_model: str = "openai/gpt-oss-120b"
+    groq_model: str = DEFAULT_GROQ_MODEL
     prerequisite_threshold: float = DEFAULT_PREREQUISITE_THRESHOLD
     mastery_threshold: float = DEFAULT_MASTERY_THRESHOLD
     # The news tab is the only part of the app that needs the network. A
     # Settings built in code (tests, the demo script) is offline by default;
     # from_env turns it on, because that is the deployment path.
-    news_backend: str = "none"            # "hacker-news" | "none"
+    news_backend: str = "none"  # "hacker-news" | "none"
     news_timeout: float = 5.0
-    ui_dir: str = ""                      # built React app to serve, if present
+    ui_dir: str = ""  # built React app to serve, if present
 
     @classmethod
     def from_env(cls) -> "Settings":
         key = os.getenv("GROQ_API_KEY", "").strip()
         # An explicit override wins; otherwise the backend follows the key's
         # presence, so the app never claims to be LLM-backed when it is not.
-        backend = os.getenv("SIA_TUTOR_BACKEND", "").strip() or ("groq" if key else "scripted")
+        backend = os.getenv("SIA_TUTOR_BACKEND", "").strip() or (
+            "groq" if key else "scripted"
+        )
         grader = os.getenv("SIA_GRADER_BACKEND", "").strip() or (
             "groq" if key else "scripted"
         )
@@ -48,7 +53,7 @@ class Settings:
             tutor_backend=backend,
             grader_backend=grader,
             groq_api_key=key,
-            groq_model=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
+            groq_model=os.getenv("GROQ_MODEL", DEFAULT_GROQ_MODEL),
             prerequisite_threshold=float(
                 os.getenv("SIA_PREREQUISITE_THRESHOLD", DEFAULT_PREREQUISITE_THRESHOLD)
             ),
@@ -66,7 +71,6 @@ def sqlite_path(database_url: str) -> str:
     prefix = "sqlite:///"
     if not database_url.startswith(prefix):
         raise ValueError(
-            "This build migrates SQLite databases only. "
-            f"Got DATABASE_URL={database_url!r}. Use sqlite:///path/to/file.db."
+            "This build migrates SQLite databases only. Use sqlite:///path/to/file.db."
         )
-    return database_url[len(prefix):]
+    return database_url[len(prefix) :]

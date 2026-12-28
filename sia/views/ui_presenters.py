@@ -82,6 +82,8 @@ class ActionCard(BaseModel):
 
 
 class DemoCard(BaseModel):
+    card: Optional[dict[str, str]] = None
+    concept_slug: Optional[str] = None
     component_type: str
     code: str
     title: str
@@ -127,7 +129,9 @@ def roadmap_card(payload: dict) -> RoadmapCard:
         roadmap_id=payload.get("roadmap_id"),
         goal=payload.get("goal", ""),
         status=payload.get("status", "none"),
-        milestones=[MilestoneCard(**milestone) for milestone in payload.get("milestones", [])],
+        milestones=[
+            MilestoneCard(**milestone) for milestone in payload.get("milestones", [])
+        ],
         active_node=payload.get("active_node"),
         current_day=payload.get("current_day", 1),
         day_completed=payload.get("day_completed", False),
