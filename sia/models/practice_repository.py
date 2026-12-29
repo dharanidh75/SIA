@@ -24,8 +24,11 @@ from .repository_base import Repository, _created_at_of
 
 
 class PracticeItemRepository(Repository):
-    def count(self):
-        return self.session.scalar(select(func.count()).select_from(PracticeItemRow))
+    def count(self, learner_id=None):
+        stmt = select(func.count()).select_from(PracticeItemRow)
+        if learner_id is not None:
+            stmt = stmt.where(self._visible(learner_id))
+        return self.session.scalar(stmt)
 
     @staticmethod
     def _visible(learner_id):

@@ -37,6 +37,11 @@ class Settings:
     news_timeout: float = 5.0
     ui_dir: str = ""  # built React app to serve, if present
 
+    auto_migrate: bool = True
+    auth_mode: str = "local"
+    supabase_url: str = ""
+    publishable_key: str = field(default="", repr=False)
+
     @classmethod
     def from_env(cls) -> "Settings":
         key = os.getenv("GROQ_API_KEY", "").strip()
@@ -49,6 +54,12 @@ class Settings:
             "groq" if key else "scripted"
         )
         return cls(
+            auto_migrate=os.getenv("DATABASE_URL", "sqlite:///").startswith(
+                "sqlite:///"
+            ),
+            auth_mode=os.getenv("SIA_AUTH_MODE", "supabase"),
+            supabase_url=os.getenv("SUPABASE_URL", "").rstrip("/"),
+            publishable_key=os.getenv("SUPABASE_PUBLISHABLE_KEY", ""),
             database_url=os.getenv("DATABASE_URL", "sqlite:///./sia.db"),
             tutor_backend=backend,
             grader_backend=grader,

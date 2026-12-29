@@ -47,6 +47,21 @@ class StudyProgress:
             existing = repos.study_sessions.get(session_id)
             if existing is not None:
                 return existing
+        if repos.accounts.subject:
+            learner_id = repos.accounts.learner
+            if not learner_id:
+                from sia.models.entities import Learner
+
+                learner_id = new_id()
+                repos.learners.add(
+                    Learner(
+                        id=learner_id, handle="Learner-" + new_id(), created_at=utcnow()
+                    )
+                )
+                repos.accounts.bind(learner_id)
+            return repos.study_sessions.add(
+                StudySession(id=new_id(), learner_id=learner_id, started_at=utcnow())
+            )
         handle = (user_name or "Learner").strip()[:120] or "Learner"
         if handle == "Learner":
             handle = "Learner-" + new_id()

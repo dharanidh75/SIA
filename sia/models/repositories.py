@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 from sqlalchemy.orm import Session
 
+from .accounts import Accounts
 from .catalog_repository import ConceptRepository as ConceptRepository
 from .catalog_repository import GoalRepository as GoalRepository
 from .catalog_repository import LearnerRepository as LearnerRepository
@@ -34,6 +35,7 @@ class Repositories:
     session: Session
 
     def __post_init__(self) -> None:
+        self.accounts = Accounts(self.session)
         self.learners = LearnerRepository(self.session)
         self.concepts = ConceptRepository(self.session)
         self.goals = GoalRepository(self.session)
@@ -44,7 +46,7 @@ class Repositories:
         self.explanations = ExplanationRepository(self.session)
         self.mastery = MasteryRepository(self.session)
         self.reviews = ReviewRepository(self.session)
-        self.study_sessions = StudySessionRepository(self.session)
+        self.study_sessions = StudySessionRepository(self.session, self.accounts)
 
     def commit(self) -> None:
         self.session.commit()

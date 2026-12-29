@@ -17,7 +17,7 @@ Two things are learned, and they are separate:
 - The problem this build answers, and how success is measured: [PROBLEM_STATEMENT.md](PROBLEM_STATEMENT.md)
 - Offline checks: `python -m pytest` and `cd frontend && node --test tests/*.mjs`
 - [Milestones and verification](ROADMAP.md) · [Engineering rules](ENGINEERING_RULES.md)
-- Python 3.10+, FastAPI, SQLAlchemy 2, SQLite, React 19
+- Python 3.10+, FastAPI, SQLAlchemy 2, Alembic, SQLite or PostgreSQL, React 19
 
 ---
 
@@ -84,7 +84,20 @@ whole claim, and it is visible in the sidebar.
 
 Chat streams one final metadata event. A demo turn includes a validated `study-card.v1` payload with plain text example, question and answer. The client renders only registered types as React elements. The legacy demo endpoints also return escaped HTML with a native answer disclosure. The browser never evaluates generated scripts. A full component planner and interactive simulations are future milestones.
 
-Production builds default to the same API origin. Set `VITE_API_BASE` before building for separate hosts. New default browser sessions get separate learner records. Existing session IDs still resume their original records. Session IDs and named handles are not authentication. Keep this build local with synthetic data until M2.
+Production builds default to the same API origin. Set `VITE_API_BASE` before building for separate hosts. Hosted sessions belong to verified Supabase accounts. Local mode is an unauthenticated, single-user SQLite demo. Never expose it through a proxy or point it at a hosted database copy.
+
+### Hosted accounts and storage
+
+1. Configure `SUPABASE_URL` with the HTTPS project origin and `SUPABASE_PUBLISHABLE_KEY` with its public `sb_publishable_` key. Provision email/password accounts in Supabase. The browser uses only the public configuration and keeps access tokens in memory. Sign out clears the tab. Reload or expiry requires sign-in again. A saved study ID is scoped to the account and checked on every use.
+2. Set server-only `DATABASE_URL` to a direct `postgresql://` connection with verified TLS. Use a dedicated database owner for `python -m sia --migrate-only`. This runs Alembic and seeds the catalog. For an import follow the steps below **before seeding**.
+3. Keep schema `sia` private and outside the Data API. Use a separate runtime role with schema USAGE and only the required table SELECT, INSERT and UPDATE permissions. PostgreSQL runtime startup skips DDL and seeding. Leave `SIA_AUTH_MODE` unset and run `python -m sia`. Serve over HTTPS. Limit request sizes and unauthenticated traffic upstream. The app limits verified accounts to 120 requests per minute per worker.
+4. Send a bearer token on study and health requests. For either answer endpoint send a unique `Idempotency-Key` per answer and reuse it on retry. A changed payload with the same key returns 409. Without a key each submission counts separately. Treat stored receipts as private learner data.
+
+### Import a legacy SQLite database
+
+Stop writes and make a consistent backup. Work on a separate snapshot. Upgrade the snapshot using `python -m sia --migrate-only` with its SQLite URL. Set `SIA_SNAPSHOT_URL` to that URL and `DATABASE_URL` to the empty PostgreSQL destination. Run `python -m sia.db.transfer`. The importer preserves IDs, copies in batches in one transaction and refuses a populated destination. Run the normal migration and seed command after import.
+
+Before first login, a trusted operator must independently verify each previous learner and insert their Supabase user UUID and existing learner ID into `sia.accounts(subject, learner_id)` in a transaction. Never infer ownership from a handle. Unlinked records stay inaccessible. Check session, attempt and mastery counts before switching. On failure keep writes stopped and return to the backup. Reconcile any newer writes before reverting after cutover. There is no destructive downgrade.
 
 ## 3. Quickstart
 
@@ -94,6 +107,7 @@ pip install -e ".[dev]"
 
 cd frontend && npm ci && npm run build && cd ..   # builds the UI into frontend/dist
 
+export SIA_AUTH_MODE=local         # loopback demo only
 python -m sia                      # migrate, seed, serve app + API on http://127.0.0.1:8000
 # or, without the UI:
 uvicorn sia.asgi:app --reload
@@ -251,7 +265,7 @@ mid-sentence, so a half-taught concept is never recorded.
 
 ## 8. Data model and normalisation
 
-17 tables. The rules are in the header of each migration; the short version:
+The rules are in the header of each migration; the short version:
 
 - **1NF** — no column holds a list. A milestone's concepts live in
   `milestone_concepts`, a concept's prerequisites in `concept_prerequisites`.
@@ -323,12 +337,9 @@ pytest        # offline tests with synthetic data
 - **Adaptivity that needs a model to demonstrate is adaptivity you cannot test.**
   Explaining, questioning and grading are the model-shaped jobs; everything that
   decides is deterministic Python.
-- **SQLite, and only SQLite.** Migrations are a small forward-only runner over
-  `.sql` files, honest about not supporting other engines.
-
 ## 11. Not built
 
-No authentication (a learner id is a bearer identity). No per-concept teaching
+No per-concept teaching
 policy: the record is scoped by curriculum phase, then by the learner's whole
 history, not by concept. No spaced-repetition tuning against real learners: the
 constants are stated choices, not fitted parameters. No guarantee that a model's

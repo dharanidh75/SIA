@@ -24,4 +24,13 @@ The goal is a tutor that adapts its learning workspace to a specific doubt, then
 
 ## Open verification
 
-Live Groq streaming, quota behavior and grading quality still need independent verification. Scripted tests do not measure learning outcomes. M1 has no account authentication. A named handle or session identifier can still grant access, so keep this version local. No production rollout has been performed.
+Live Groq streaming, quota behavior and grading quality still need independent verification. Scripted tests do not measure learning outcomes. No production rollout has been performed.
+
+## M2 decisions and verification
+
+- [x] Hosted identity uses Supabase Auth. The API verifies the token before opening a study transaction. Handles cannot claim prior accounts. Local demo access is restricted to loopback.
+- [x] Account and retry records use unique keys. PostgreSQL serializes updates per subject with transaction advisory locks. SQLite reserves its writer before reading progress. A failed receipt write rolls back the answer and related state.
+- [x] Keep SQLite revisions 001 and 002 immutable. Alembic owns the new schema changes and PostgreSQL bootstrap. See README for import, role separation and recovery.
+- [x] Exercise repeat submissions, distinct concurrent answers, isolation, provider rejection, migration and rollback. Set `SIA_TEST_PG_URL` only to a disposable empty PostgreSQL database for the full pytest suite. The integration test writes synthetic records.
+- [x] Chromium smoke checks cover an offline lesson and simulated sign-in, bearer forwarding and sign-out.
+- [ ] Verify two real test accounts against the target Supabase project, including expired credentials, cross-account denial, runtime permissions and reconnecting after sign-in. No live project was used. Keep M2 open until verified.

@@ -1,9 +1,12 @@
+let token = "";
+export function setToken(value) { token = value; }
+
 const base = (
   import.meta.env?.VITE_API_BASE ||
   (import.meta.env?.DEV ? 'http://localhost:8000' : '')
 ).replace(/\/$/, '');
 
-export async function request(path, payload, signal) {
+export async function request(path, payload, signal, key) {
   const options =
     payload === undefined
       ? {}
@@ -14,15 +17,18 @@ export async function request(path, payload, signal) {
         };
   const response = await fetch(base + path, {
     ...options,
+    redirect: "error",
+    headers: { ...options.headers, ...(token ? { Authorization: "Bearer " + token } : {}), ...(key ? { "Idempotency-Key": key } : {}) },
     signal: signal || AbortSignal.timeout(60000),
     cache: 'no-store',
   });
+  if (token && response.status === 401) window.location.reload();
   if (!response.ok) throw new Error('Request failed (' + response.status + ')');
   return response;
 }
 
-export async function json(path, payload, signal) {
-  const response = await request(path, payload, signal);
+export async function json(path, payload, signal, key) {
+  const response = await request(path, payload, signal, key);
   return response.json();
 }
 

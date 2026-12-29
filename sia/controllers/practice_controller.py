@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 
+from sia.controllers.answers import once
 from sia.controllers.deps import (
     Services,
     active_roadmap,
@@ -32,7 +33,7 @@ def _approach_of(repos: Repositories, explanation_id: str | None) -> tuple[str, 
 @router.get("/api/learners/{learner_id}/next", response_model=DecisionOut)
 def next_item(
     learner_id: str,
-    repos: Repositories = Depends(get_repos),
+    repos: Repositories = Depends(get_repos, scope="function"),
     services: Services = Depends(get_services),
 ) -> DecisionOut:
     """The next concept, with the reason it was chosen and a question written for it."""
@@ -63,9 +64,21 @@ def next_item(
 def submit_attempt(
     learner_id: str,
     body: SubmitAttemptRequest,
-    repos: Repositories = Depends(get_repos),
+    idempotency_key: str | None = Header(None, pattern=r"^[a-zA-Z0-9._:-]{1,96}$"),
+    repos: Repositories = Depends(get_repos, scope="function"),
     services: Services = Depends(get_services),
 ) -> AttemptOut:
+    return once(
+        repos.accounts,
+        learner_id,
+        idempotency_key,
+        body,
+        AttemptOut,
+        lambda: _submit(learner_id, body, repos, services),
+    )
+
+
+def _submit(learner_id, body, repos, services):
     """Record an answer: graded from the text, or overridden with an outcome."""
     require_learner(repos, learner_id)
     item = repos.items.get(body.practice_item_id, learner_id)

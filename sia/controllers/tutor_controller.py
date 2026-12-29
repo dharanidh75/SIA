@@ -29,7 +29,7 @@ router = APIRouter(tags=["tutor"])
 def explain(
     concept_slug: str,
     learner_id: str | None = None,
-    repos: Repositories = Depends(get_repos),
+    repos: Repositories = Depends(get_repos, scope="function"),
     services: Services = Depends(get_services),
 ) -> LessonOut:
     """A lesson for one concept, taught in the shape the policy picks.
@@ -75,7 +75,7 @@ def explain(
 def teaching_policy(
     learner_id: str,
     concept_slug: str | None = None,
-    repos: Repositories = Depends(get_repos),
+    repos: Repositories = Depends(get_repos, scope="function"),
     services: Services = Depends(get_services),
 ) -> TeachingPolicyOut:
     """How SIA has decided to teach this learner, and the record behind it.
@@ -99,7 +99,8 @@ def teaching_policy(
 
 @router.get("/health", response_model=HealthOut)
 def health(
-    repos: Repositories = Depends(get_repos), services: Services = Depends(get_services)
+    repos: Repositories = Depends(get_repos, scope="function"),
+    services: Services = Depends(get_services),
 ) -> HealthOut:
     from sia import __version__
 
@@ -109,9 +110,13 @@ def health(
         tutor=services.tutor.backend,
         grader=services.grader.backend,
         roadmap_planner=services.roadmap_planner.backend,
-        database="sqlite",
+        database=repos.session.get_bind().dialect.name,
         concepts=len(concepts),
-        practice_items=repos.items.count(),
+        practice_items=repos.items.count(
+            (repos.accounts.learner or "") if repos.accounts.subject else None
+        ),
         approaches=repos.approaches.count(),
-        explanations=repos.explanations.count(),
+        explanations=repos.explanations.count()
+        if not repos.accounts.subject
+        else repos.explanations.count_for_learner(repos.accounts.learner or ""),
     )

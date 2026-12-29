@@ -12,7 +12,9 @@ router = APIRouter(tags=["roadmaps"])
 
 
 @router.get("/api/roadmaps/{roadmap_id}", response_model=RoadmapOut)
-def get_roadmap(roadmap_id: str, repos: Repositories = Depends(get_repos)) -> RoadmapOut:
+def get_roadmap(
+    roadmap_id: str, repos: Repositories = Depends(get_repos, scope="function")
+) -> RoadmapOut:
     roadmap = repos.roadmaps.get(roadmap_id)
     if roadmap is None:
         raise HTTPException(status_code=404, detail=f"roadmap {roadmap_id} not found")
@@ -26,7 +28,7 @@ def get_roadmap(roadmap_id: str, repos: Repositories = Depends(get_repos)) -> Ro
 @router.post("/api/roadmaps/{roadmap_id}/confirm", response_model=RoadmapOut)
 def confirm_roadmap(
     roadmap_id: str,
-    repos: Repositories = Depends(get_repos),
+    repos: Repositories = Depends(get_repos, scope="function"),
     services: Services = Depends(get_services),
 ) -> RoadmapOut:
     """Promote a draft roadmap to active, retiring any older active plan."""

@@ -34,11 +34,33 @@ class Services:
     companion: CompanionService
 
 
+def scope(request: Request, repos: Repositories):
+    subject = getattr(request.state, "subject", None)
+    route = request.scope["route"].path
+    repos.accounts.scope(
+        subject, request.method == "POST" or route.endswith(("/lesson", "/next"))
+    )
+    if not subject:
+        return
+    params = request.path_params
+    if "learner_id" in params:
+        repos.accounts.require(params["learner_id"])
+    if "learner_id" in request.query_params:
+        repos.accounts.require(request.query_params["learner_id"])
+    if "roadmap_id" in params:
+        roadmap = repos.roadmaps.get(params["roadmap_id"])
+        goal = repos.goals.get(roadmap.goal_id) if roadmap else None
+        repos.accounts.require(goal.learner_id if goal else None)
+    if route == "/api/learners" and repos.accounts.learner:
+        raise HTTPException(409, "Account already linked")
+
+
 def get_repos(request: Request) -> Iterator[Repositories]:
     """One transaction per request: commit on success, roll back on any error."""
     session = request.app.state.session_factory()
     repos = Repositories(session)
     try:
+        scope(request, repos)
         yield repos
         repos.commit()
     except Exception:
@@ -61,7 +83,11 @@ def require_learner(repos: Repositories, learner_id: str):
 
 def active_roadmap(repos: Repositories, learner_id: str) -> Roadmap:
     """The roadmap the learner is working through: newest on the active goal."""
-    goals = [goal for goal in repos.goals.list_for_learner(learner_id) if goal.status == "active"]
+    goals = [
+        goal
+        for goal in repos.goals.list_for_learner(learner_id)
+        if goal.status == "active"
+    ]
     if not goals:
         raise HTTPException(
             status_code=409,

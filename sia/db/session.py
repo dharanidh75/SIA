@@ -16,14 +16,34 @@ from sia.config import sqlite_path
 
 def build_engine(database_url: str) -> Engine:
     is_sqlite = database_url.startswith("sqlite:///")
+    if not is_sqlite:
+        from sqlalchemy.engine import make_url
+
+        url = make_url(database_url)
+        if url.get_backend_name() != "postgresql":
+            raise ValueError("Expected PostgreSQL or SQLite")
+        return create_engine(
+            url.set(drivername="postgresql+psycopg"),
+            pool_pre_ping=True,
+            hide_parameters=True,
+            connect_args={
+                "options": "-csearch_path=sia -clock_timeout=5000 -cstatement_timeout=30000",
+                "connect_timeout": 8,
+                "prepare_threshold": None,
+            },
+        )
     engine = create_engine(
         database_url,
         future=True,
+        hide_parameters=True,
         connect_args={"check_same_thread": False} if is_sqlite else {},
     )
     if is_sqlite:
+
         @event.listens_for(engine, "connect")
-        def _enforce_foreign_keys(dbapi_connection, _record):  # pragma: no cover - driver hook
+        def _enforce_foreign_keys(
+            dbapi_connection, _record
+        ):  # pragma: no cover - driver hook
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA foreign_keys = ON")
             cursor.close()
@@ -39,6 +59,8 @@ def ensure_parent_dir(database_url: str) -> None:
     """Create the directory for a file-backed sqlite database."""
     import os
 
+    if not database_url.startswith("sqlite:///"):
+        return
     path = sqlite_path(database_url)
     if path and path != ":memory:":
         directory = os.path.dirname(os.path.abspath(path))

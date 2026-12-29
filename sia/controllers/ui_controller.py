@@ -16,9 +16,10 @@ import json
 import logging
 import re
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
+from sia.controllers.answers import once
 from sia.controllers.deps import Services, get_repos, get_services
 from sia.models.repositories import Repositories
 from sia.views.schemas import (
@@ -55,7 +56,7 @@ def _sse(token: str) -> str:
 @router.post("/session/init", response_model=SessionCard)
 def session_init(
     body: SessionInitRequest,
-    repos: Repositories = Depends(get_repos),
+    repos: Repositories = Depends(get_repos, scope="function"),
     services: Services = Depends(get_services),
 ) -> SessionCard:
     session = services.companion.start_or_resume(
@@ -67,7 +68,7 @@ def session_init(
 @router.get("/session/{session_id}/state", response_model=SessionCard)
 def session_state(
     session_id: str,
-    repos: Repositories = Depends(get_repos),
+    repos: Repositories = Depends(get_repos, scope="function"),
     services: Services = Depends(get_services),
 ) -> SessionCard:
     return session_card(services.companion.snapshot(repos, session_id=session_id))
@@ -76,7 +77,7 @@ def session_state(
 @router.get("/roadmap/{session_id}", response_model=RoadmapCard)
 def roadmap(
     session_id: str,
-    repos: Repositories = Depends(get_repos),
+    repos: Repositories = Depends(get_repos, scope="function"),
     services: Services = Depends(get_services),
 ) -> RoadmapCard:
     return roadmap_card(
@@ -87,7 +88,7 @@ def roadmap(
 @router.post("/roadmap/advance", response_model=ActionCard)
 def advance(
     body: SessionActionRequest,
-    repos: Repositories = Depends(get_repos),
+    repos: Repositories = Depends(get_repos, scope="function"),
     services: Services = Depends(get_services),
 ) -> ActionCard:
     return ActionCard(**services.companion.advance(repos, session_id=body.session_id))
@@ -96,7 +97,7 @@ def advance(
 @router.post("/day/complete", response_model=ActionCard)
 def complete_day(
     body: SessionActionRequest,
-    repos: Repositories = Depends(get_repos),
+    repos: Repositories = Depends(get_repos, scope="function"),
     services: Services = Depends(get_services),
 ) -> ActionCard:
     return ActionCard(
@@ -107,9 +108,25 @@ def complete_day(
 @router.post("/attempt", response_model=AnswerCard)
 def submit_attempt(
     body: UiAttemptRequest,
-    repos: Repositories = Depends(get_repos),
+    idempotency_key: str | None = Header(None, pattern=r"^[a-zA-Z0-9._:-]{1,96}$"),
+    repos: Repositories = Depends(get_repos, scope="function"),
     services: Services = Depends(get_services),
 ) -> AnswerCard:
+    session = repos.study_sessions.get(body.session_id)
+    if not session:
+        raise LookupError("Unknown session")
+    learner_id = session.learner_id
+    return once(
+        repos.accounts,
+        learner_id,
+        idempotency_key,
+        body,
+        AnswerCard,
+        lambda: _submit(learner_id, body, repos, services),
+    )
+
+
+def _submit(learner_id, body, repos, services):
     """An answer, graded by the model. ``outcome`` is the manual override."""
     if not body.outcome and not body.response.strip():
         raise HTTPException(
@@ -130,7 +147,7 @@ def submit_attempt(
 @router.get("/news/{session_id}", response_model=NewsCard)
 def news(
     session_id: str,
-    repos: Repositories = Depends(get_repos),
+    repos: Repositories = Depends(get_repos, scope="function"),
     services: Services = Depends(get_services),
 ) -> NewsCard:
     return NewsCard(**services.companion.news_for(repos, session_id=session_id))
@@ -140,7 +157,7 @@ def news(
 def demo(
     session_id: str,
     concept: str | None = None,
-    repos: Repositories = Depends(get_repos),
+    repos: Repositories = Depends(get_repos, scope="function"),
     services: Services = Depends(get_services),
 ) -> DemoEnvelope:
     payload = services.companion.demo_for(
@@ -152,7 +169,7 @@ def demo(
 @router.post("/demo/generate", response_model=DemoEnvelope)
 def generate_demo(
     body: UiDemoRequest,
-    repos: Repositories = Depends(get_repos),
+    repos: Repositories = Depends(get_repos, scope="function"),
     services: Services = Depends(get_services),
 ) -> DemoEnvelope:
     payload = services.companion.demo_for(
@@ -176,6 +193,9 @@ def chat_stream(
     session = request.app.state.session_factory()
     repos = Repositories(session)
     try:
+        from sia.controllers.deps import scope
+
+        scope(request, repos)
         turn = services.companion.respond_stream(
             repos, session_id=body.session_id, message=body.user_input
         )

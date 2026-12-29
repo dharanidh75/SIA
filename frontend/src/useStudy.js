@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { json, readLesson, request } from './api.mjs';
 
-const sessionKey = 'sailp_session_id';
 const labels = { correct: 'Got it', partial: 'Partly', incorrect: 'Missed it' };
 
-export function useStudy() {
+export function useStudy(subject) {
+  const sessionKey = subject ? 'sia:' + subject : 'sailp_session_id';
+  const retry = useRef(null);
   const [sessionId, setId] = useState(null);
   const [sessionState, setState] = useState({});
   const [roadmap, setRoadmap] = useState(null);
@@ -71,7 +72,7 @@ export function useStudy() {
     }
     queueMicrotask(start);
     return () => controller.abort();
-  }, [refresh]);
+  }, [refresh, sessionKey]);
 
   async function run(action, work) {
     if (!sessionId || pending.current) return false;
@@ -137,12 +138,16 @@ export function useStudy() {
 
   function answer(outcome, response) {
     return run('answer', async () => {
-      const data = await json('/attempt', {
+      const payload = {
         session_id: sessionId,
         practice_item_id: practiceItem.id,
         outcome,
         response,
-      });
+      };
+      const signature = JSON.stringify(payload);
+      if (retry.current?.signature !== signature) retry.current = {signature, key: crypto.randomUUID()};
+      const data = await json('/attempt', payload, undefined, retry.current.key);
+      retry.current = null;
       append(
         'user',
         outcome ? labels[outcome] + ': ' + practiceItem.concept : response,

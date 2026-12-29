@@ -10,15 +10,17 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from sia import __version__
 from sia.config import Settings
+from sia.controllers.access import authenticate
 from sia.controllers.deps import Services
 from sia.controllers.learner_controller import router as learner_router
 from sia.controllers.practice_controller import router as practice_router
@@ -122,12 +124,24 @@ def create_app(
 ) -> FastAPI:
     settings = settings or Settings.from_env()
 
+    if settings.auth_mode == "local":
+        if not settings.database_url.startswith("sqlite:///"):
+            raise ValueError("Offline mode requires SQLite")
+    elif (
+        settings.auth_mode != "supabase"
+        or not settings.supabase_url.startswith("https://")
+        or not settings.publishable_key.startswith("sb_publishable_")
+    ):
+        raise ValueError(
+            "Configure Supabase HTTPS URL and publishable key or explicitly select local mode"
+        )
     if session_factory is None:
         ensure_parent_dir(settings.database_url)
-        apply_migrations(settings.database_url)
+        if settings.auto_migrate:
+            apply_migrations(settings.database_url)
         session_factory = build_session_factory(build_engine(settings.database_url))
 
-    if seed_curriculum:
+    if seed_curriculum and settings.auto_migrate:
         with session_factory() as session:
             seed(session)
 
@@ -143,6 +157,9 @@ def create_app(
             "and /demo endpoints."
         ),
     )
+    from sia.controllers.access import RequestBudget
+
+    app.state.budget = RequestBudget()
     app.state.settings = settings
     app.state.session_factory = session_factory
     app.state.services = build_services(settings)
@@ -168,6 +185,41 @@ def create_app(
             status_code=404, content={"detail": "Requested resource unavailable"}
         )
 
+    @app.get("/auth/config")
+    def auth_config():
+        if settings.auth_mode == "local":
+            return {"mode": "local"}
+        return {
+            "mode": "supabase",
+            "url": settings.supabase_url,
+            "key": settings.publishable_key,
+        }
+
+    @app.exception_handler(IntegrityError)
+    def conflict(request: Request, exc: IntegrityError):
+        return JSONResponse(status_code=409, content={"detail": "Conflicting write"})
+
+    @app.middleware("http")
+    async def protect(request: Request, call_next):
+        if settings.auth_mode == "local" and request.headers.get("origin") not in (
+            None,
+            *UI_ORIGINS,
+            str(request.base_url).rstrip("/"),
+        ):
+            return JSONResponse(
+                status_code=403, content={"detail": "Local origin required"}
+            )
+        response = await call_next(request)
+        if settings.auth_mode == "supabase" and request.method == "POST":
+            import logging
+
+            route = getattr(request.scope.get("route"), "path", "unknown")
+            logging.getLogger(__name__).info(
+                "request route=%s status=%s", route, response.status_code
+            )
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
     for router in (
         learner_router,
         roadmap_router,
@@ -176,7 +228,7 @@ def create_app(
         tutor_router,
         ui_router,
     ):
-        app.include_router(router)
+        app.include_router(router, dependencies=[Depends(authenticate)])
 
     if serve_ui:
         ui_dir = Path(settings.ui_dir) if settings.ui_dir else default_ui_dir()

@@ -1,3 +1,4 @@
+import Account from "./Account";
 import { useState, useEffect } from 'react';
 import './App.css';
 import { json } from './api.mjs';
@@ -8,7 +9,11 @@ import Workspace from './Workspace';
 import News from './News';
 
 export default function App() {
-  const study = useStudy();
+  return <Account>{subject => <Study subject={subject} />}</Account>;
+}
+
+function Study({subject}) {
+  const study = useStudy(subject);
   const { sessionState, sessionId } = study;
   const [view, setView] = useState('home');
   const [newsData, setNews] = useState(null);
@@ -59,7 +64,7 @@ export default function App() {
             })}
           </div>
         </center>
-        <h1 className="profile">P</h1>
+        {subject ? <button onClick={() => window.location.reload()}>Sign out</button> : <h1 className="profile">P</h1>}
       </nav>
 
       {/* ── Headlines Banner ── */}

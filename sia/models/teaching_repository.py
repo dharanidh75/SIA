@@ -124,6 +124,10 @@ class ExplanationRepository(Repository):
 
 
 class StudySessionRepository(Repository):
+    def __init__(self, session, accounts=None):
+        super().__init__(session)
+        self.accounts = accounts
+
     def add(self, session: StudySession) -> StudySession:
         self.session.add(
             StudySessionRow(
@@ -138,6 +142,8 @@ class StudySessionRepository(Repository):
 
     def get(self, session_id: str) -> Optional[StudySession]:
         row = self.session.get(StudySessionRow, session_id)
+        if self.accounts and self.accounts.subject:
+            self.accounts.require(row.learner_id if row else None)
         return _study_session(row) if row else None
 
     def add_turn(self, turn: Turn) -> Turn:

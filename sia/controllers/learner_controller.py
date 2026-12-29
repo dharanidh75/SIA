@@ -24,7 +24,6 @@ from sia.views.presenters import (
 from sia.views.schemas import (
     CreateGoalRequest,
     CreateLearnerRequest,
-    StartSessionRequest,
     TurnRequest,
 )
 
@@ -33,19 +32,25 @@ router = APIRouter(tags=["learners"])
 
 @router.post("/api/learners", response_model=LearnerOut, status_code=201)
 def create_learner(
-    body: CreateLearnerRequest, repos: Repositories = Depends(get_repos)
+    body: CreateLearnerRequest,
+    repos: Repositories = Depends(get_repos, scope="function"),
 ) -> LearnerOut:
     """Create a learner. Handles are unique; re-posting one is a 409, not a silent reuse."""
     if repos.learners.get_by_handle(body.handle) is not None:
-        raise HTTPException(status_code=409, detail=f"handle {body.handle!r} already exists")
+        raise HTTPException(
+            status_code=409, detail=f"handle {body.handle!r} already exists"
+        )
     learner = repos.learners.add(
         Learner(id=new_id(), handle=body.handle, created_at=utcnow())
     )
+    repos.accounts.bind(learner.id)
     return learner_view(learner)
 
 
 @router.get("/api/learners/{learner_id}", response_model=LearnerOut)
-def get_learner(learner_id: str, repos: Repositories = Depends(get_repos)) -> LearnerOut:
+def get_learner(
+    learner_id: str, repos: Repositories = Depends(get_repos, scope="function")
+) -> LearnerOut:
     learner = require_learner(repos, learner_id)
     return learner_view(
         learner,
@@ -54,11 +59,13 @@ def get_learner(learner_id: str, repos: Repositories = Depends(get_repos)) -> Le
     )
 
 
-@router.post("/api/learners/{learner_id}/goals", response_model=GoalOut, status_code=201)
+@router.post(
+    "/api/learners/{learner_id}/goals", response_model=GoalOut, status_code=201
+)
 def create_goal(
     learner_id: str,
     body: CreateGoalRequest,
-    repos: Repositories = Depends(get_repos),
+    repos: Repositories = Depends(get_repos, scope="function"),
     services: Services = Depends(get_services),
 ) -> GoalOut:
     """Create a goal and draft a roadmap for it. The roadmap starts as a draft."""
@@ -84,23 +91,29 @@ def create_goal(
     )
 
 
-@router.post("/api/learners/{learner_id}/sessions", response_model=SessionOut, status_code=201)
+@router.post(
+    "/api/learners/{learner_id}/sessions", response_model=SessionOut, status_code=201
+)
 def start_session(
     learner_id: str,
-    repos: Repositories = Depends(get_repos),
+    repos: Repositories = Depends(get_repos, scope="function"),
 ) -> SessionOut:
     require_learner(repos, learner_id)
     session = repos.study_sessions.add(
         StudySession(id=new_id(), learner_id=learner_id, started_at=utcnow())
     )
-    return SessionOut(id=session.id, learner_id=session.learner_id, started_at=session.started_at)
+    return SessionOut(
+        id=session.id, learner_id=session.learner_id, started_at=session.started_at
+    )
 
 
-@router.post("/api/sessions/{session_id}/turns", response_model=TurnOut, status_code=201)
+@router.post(
+    "/api/sessions/{session_id}/turns", response_model=TurnOut, status_code=201
+)
 def add_turn(
     session_id: str,
     body: TurnRequest,
-    repos: Repositories = Depends(get_repos),
+    repos: Repositories = Depends(get_repos, scope="function"),
 ) -> TurnOut:
     """Persist a turn. v1 kept the conversation in a process-local dict; this is the fix."""
     if repos.study_sessions.get(session_id) is None:
@@ -124,7 +137,9 @@ def add_turn(
 
 
 @router.get("/api/sessions/{session_id}/turns", response_model=list[TurnOut])
-def list_turns(session_id: str, repos: Repositories = Depends(get_repos)) -> list[TurnOut]:
+def list_turns(
+    session_id: str, repos: Repositories = Depends(get_repos, scope="function")
+) -> list[TurnOut]:
     if repos.study_sessions.get(session_id) is None:
         raise HTTPException(status_code=404, detail=f"session {session_id} not found")
     return [

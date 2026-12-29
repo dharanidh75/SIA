@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, Text, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -37,7 +37,9 @@ class GoalRow(Base):
     __tablename__ = "goals"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    learner_id: Mapped[str] = mapped_column(String(36), ForeignKey("learners.id"), nullable=False)
+    learner_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("learners.id"), nullable=False
+    )
     statement: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
@@ -47,7 +49,9 @@ class RoadmapRow(Base):
     __tablename__ = "roadmaps"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    goal_id: Mapped[str] = mapped_column(String(36), ForeignKey("goals.id"), nullable=False)
+    goal_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("goals.id"), nullable=False
+    )
     version: Mapped[int] = mapped_column(Integer, nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
@@ -66,7 +70,9 @@ class MilestoneRow(Base):
     __tablename__ = "milestones"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    roadmap_id: Mapped[str] = mapped_column(String(36), ForeignKey("roadmaps.id"), nullable=False)
+    roadmap_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("roadmaps.id"), nullable=False
+    )
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     phase: Mapped[str] = mapped_column(String(20), nullable=False)
@@ -128,7 +134,9 @@ class PracticeItemRow(Base):
     __tablename__ = "practice_items"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    concept_id: Mapped[str] = mapped_column(String(36), ForeignKey("concepts.id"), nullable=False)
+    concept_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("concepts.id"), nullable=False
+    )
     prompt: Mapped[str] = mapped_column(Text, nullable=False)
     answer: Mapped[str] = mapped_column(Text, nullable=False)
     difficulty: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -142,7 +150,9 @@ class StudySessionRow(Base):
     __tablename__ = "study_sessions"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    learner_id: Mapped[str] = mapped_column(String(36), ForeignKey("learners.id"), nullable=False)
+    learner_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("learners.id"), nullable=False
+    )
     started_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
@@ -163,7 +173,9 @@ class AttemptRow(Base):
     __tablename__ = "attempts"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    learner_id: Mapped[str] = mapped_column(String(36), ForeignKey("learners.id"), nullable=False)
+    learner_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("learners.id"), nullable=False
+    )
     practice_item_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("practice_items.id"), nullable=False
     )
@@ -204,3 +216,28 @@ class ReviewCardRow(Base):
     interval_days: Mapped[float] = mapped_column(Float, nullable=False)
     streak: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     lapses: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class VersionRow(Base):
+    __tablename__ = "sia_version"
+    version_num: Mapped[str] = mapped_column(String(32), primary_key=True)
+
+
+class AccountRow(Base):
+    __tablename__ = "accounts"
+    subject: Mapped[str] = mapped_column(Text, primary_key=True)
+    learner_id: Mapped[str] = mapped_column(ForeignKey("learners.id"), unique=True)
+    linked_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.current_timestamp()
+    )
+
+
+class ReceiptRow(Base):
+    __tablename__ = "answer_receipts"
+    learner_id: Mapped[str] = mapped_column(ForeignKey("learners.id"), primary_key=True)
+    request_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(Text)
+    result: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.current_timestamp()
+    )
